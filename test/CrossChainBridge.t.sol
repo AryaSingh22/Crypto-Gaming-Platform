@@ -174,11 +174,23 @@ contract CrossChainBridgeTest is Test {
 
     function testReleaseBridgedAsset() public {
         uint256 amount = 100e18;
-        
-        // Fund bridge with tokens (simulate tokens locked from other users)
-        vm.prank(admin);
+        address validator2 = address(0x20);
+        address validator3 = address(0x30);
+        bytes32 originalRequestHash = keccak256("bridge-req-1");
+
+        vm.startPrank(admin);
+        bridge.grantRole(bridge.VALIDATOR_ROLE(), validator2);
+        bridge.grantRole(bridge.VALIDATOR_ROLE(), validator3);
         gameToken.mint(address(bridge), amount);
-        
+        vm.stopPrank();
+
+        vm.prank(validator);
+        bridge.approveRelease(user, address(gameToken), 0, false, amount, originalRequestHash);
+        vm.prank(validator2);
+        bridge.approveRelease(user, address(gameToken), 0, false, amount, originalRequestHash);
+        vm.prank(validator3);
+        bridge.approveRelease(user, address(gameToken), 0, false, amount, originalRequestHash);
+
         vm.prank(validator);
         bridge.releaseBridgedAsset(
             user,
@@ -186,7 +198,7 @@ contract CrossChainBridgeTest is Test {
             0,
             false,
             amount,
-            bytes32(0)
+            originalRequestHash
         );
         
         assertEq(gameToken.balanceOf(user), 1000e18 + amount); // Initial 1000 + released 100

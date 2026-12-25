@@ -54,6 +54,9 @@ contract GameFiDAOTest is Test {
         
         vm.prank(voter2);
         token.delegate(voter2);
+
+        // Advance past delegation block so proposal snapshots include delegated voting power
+        vm.roll(block.number + 1);
     }
 
     function testPropose() public {

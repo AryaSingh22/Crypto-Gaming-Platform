@@ -631,24 +631,30 @@ contract MonitoringSystemTest is Test {
         // Pause system
         vm.prank(admin);
         monitoringSystem.emergencyPause();
+        assertTrue(monitoringSystem.paused());
         
-        // Recording metrics should fail when paused
-        vm.expectRevert("Pausable: paused");
+        // Recording metrics must stay enabled while paused so monitoring never goes blind
         vm.prank(monitor);
         monitoringSystem.recordMetric(
             MonitoringSystem.MetricType.TransactionVolume,
             1000e18,
-            "Should fail"
+            "Allowed while paused"
         );
         
-        // Raising alerts should fail when paused
-        vm.expectRevert("Pausable: paused");
+        // Raising alerts (including another Emergency alert) must stay enabled while paused
         vm.prank(security);
         monitoringSystem.raiseSecurityAlert(
-            MonitoringSystem.AlertSeverity.Warning,
-            "Should fail",
+            MonitoringSystem.AlertSeverity.Emergency,
+            "Secondary emergency",
             address(0),
-            "Should fail"
+            "Allowed while paused"
         );
+        assertEq(monitoringSystem.getUnresolvedAlerts().length, 1);
+        assertTrue(monitoringSystem.paused());
+
+        // Unauthenticated event spam must revert
+        vm.prank(user1);
+        vm.expectRevert(MonitoringSystem.UnauthorizedSource.selector);
+        monitoringSystem.recordSecurityEvent("spam", 0, user2);
     }
 }

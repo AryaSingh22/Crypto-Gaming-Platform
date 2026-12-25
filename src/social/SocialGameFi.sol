@@ -155,6 +155,10 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     uint256 public platformFeePercentage = 250; // 2.5%
     address public treasury;
 
+    // Private pool invitations and pull-based completion rewards
+    mapping(uint256 => mapping(address => bool)) public isPoolInvited;
+    mapping(uint256 => mapping(address => bool)) public poolReputationClaimed;
+
     // Events
     event ProfileCreated(address indexed user, string username, uint256 tokenId);
     event ProfileUpdated(address indexed user, string field);
@@ -162,6 +166,9 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     event UserUnfollowed(address indexed follower, address indexed unfollowed);
     event CommunityPoolCreated(uint256 indexed poolId, address indexed creator, string name);
     event PoolContribution(uint256 indexed poolId, address indexed contributor, uint256 amount);
+    event PoolMemberInvited(uint256 indexed poolId, address indexed invitee);
+    event PoolInviteRevoked(uint256 indexed poolId, address indexed invitee);
+    event PoolCompletionRewardClaimed(uint256 indexed poolId, address indexed member, uint256 reputationPoints);
     event MessageSent(uint256 indexed messageId, address indexed sender, address indexed recipient);
     event MessageLiked(uint256 indexed messageId, address indexed liker);
     event AchievementEarned(address indexed user, uint256 indexed achievementId);
@@ -324,6 +331,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         require(bytes(name).length > 0, "Name required");
         require(targetAmount > 0, "Target amount required");
         require(duration > 0, "Duration required");
+        require(maxMembers > 0, "Max members required");
         
         uint256 poolId = ++poolCount;
         CommunityPool storage pool = communityPools[poolId];
@@ -350,10 +358,53 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         
         emit CommunityPoolCreated(poolId, msg.sender, name);
         
-        // Award pool creation achievement
+        // Award pool creation achievement (idempotent for subsequent pools)
         _awardAchievement(msg.sender, 2); // Pool Creator achievement
         
         return poolId;
+    }
+
+    /**
+     * @dev Invite a user to a private community pool
+     */
+    function inviteToPool(uint256 poolId, address invitee) external poolExists(poolId) {
+        CommunityPool storage pool = communityPools[poolId];
+        require(
+            msg.sender == pool.creator || hasRole(SOCIAL_ADMIN_ROLE, msg.sender),
+            "Not authorized to invite"
+        );
+        require(invitee != address(0), "Invalid invitee");
+        isPoolInvited[poolId][invitee] = true;
+        emit PoolMemberInvited(poolId, invitee);
+    }
+
+    /**
+     * @dev Revoke a user's invitation to a private community pool
+     */
+    function revokePoolInvite(uint256 poolId, address invitee) external poolExists(poolId) {
+        CommunityPool storage pool = communityPools[poolId];
+        require(
+            msg.sender == pool.creator || hasRole(SOCIAL_ADMIN_ROLE, msg.sender),
+            "Not authorized to revoke"
+        );
+        isPoolInvited[poolId][invitee] = false;
+        emit PoolInviteRevoked(poolId, invitee);
+    }
+
+    /**
+     * @dev Pull-claim reputation reward after a community pool reaches its target
+     */
+    function claimPoolCompletionReward(uint256 poolId) external nonReentrant poolExists(poolId) {
+        CommunityPool storage pool = communityPools[poolId];
+        require(!pool.isActive, "Pool still active");
+        require(pool.totalContributions >= pool.targetAmount, "Pool target not reached");
+        require(pool.contributions[msg.sender] > 0, "No contribution");
+        require(!poolReputationClaimed[poolId][msg.sender], "Reward already claimed");
+
+        poolReputationClaimed[poolId][msg.sender] = true;
+        _updateReputation(msg.sender, 50);
+
+        emit PoolCompletionRewardClaimed(poolId, msg.sender, 50);
     }
 
     /**
@@ -367,7 +418,13 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         require(pool.isActive, "Pool not active");
         require(block.timestamp < pool.endTime, "Pool ended");
         require(amount >= pool.minContribution, "Below minimum contribution");
-        require(pool.members.length < pool.maxMembers, "Pool full");
+        if (!pool.isPublic) {
+            require(
+                pool.isMember[msg.sender] || isPoolInvited[poolId][msg.sender],
+                "Private pool: invite required"
+            );
+        }
+        require(pool.isMember[msg.sender] || pool.members.length < pool.maxMembers, "Pool full");
         
         require(gameToken.transferFrom(msg.sender, address(this), amount), "Transfer failed");
         
@@ -492,7 +549,9 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      */
     function _awardAchievement(address user, uint256 achievementId) internal {
         require(achievementId <= achievementCount, "Achievement does not exist");
-        require(!achievements[achievementId].hasEarned[user], "Already earned");
+        if (achievements[achievementId].hasEarned[user]) {
+            return;
+        }
         
         achievements[achievementId].hasEarned[user] = true;
         achievements[achievementId].earnedTimestamp[user] = block.timestamp;
@@ -564,13 +623,8 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         
         require(gameToken.transfer(pool.beneficiary, beneficiaryAmount), "Beneficiary transfer failed");
         require(gameToken.transfer(treasury, platformFee), "Platform fee transfer failed");
-        
-        // Award achievements to contributors
-        for (uint256 i = 0; i < pool.members.length; i++) {
-            if (pool.contributions[pool.members[i]] > 0) {
-                _updateReputation(pool.members[i], 50);
-            }
-        }
+        // Contributor reputation rewards are pull-claimed via claimPoolCompletionReward(poolId)
+        // to keep pool finalization O(1) regardless of member count.
     }
 
     // View functions

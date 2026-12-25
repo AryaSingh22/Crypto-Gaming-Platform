@@ -126,5 +126,5 @@ contract CoreTest is Test {
         vm.prank(a); lot.buyTickets(10); vm.warp(block.timestamp+8 days); lot.drawLottery(); r=lot.getCurrentLottery().vrfRequestId;
         vm.prank(address(vrf)); g=gasleft(); lot.rawFulfillRandomWords(r,w); emit log_named_uint("lottery gas (limit 500000)",g-gasleft());
     }
-    function test_Uint96TruncationUnreachable() public { assertGt(uint256(type(uint96).max), t.MAX_SUPPLY()); }
+    function test_Uint96TruncationUnreachable() public view { assertGt(uint256(type(uint96).max), t.MAX_SUPPLY()); }
 }

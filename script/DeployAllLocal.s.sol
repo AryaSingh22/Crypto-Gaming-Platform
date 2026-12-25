@@ -115,6 +115,7 @@ contract DeployAllLocal is Script {
 
         // Setup governance rights
         govToken.grantRole(govToken.MINTER_ROLE(), address(dao));
+        advancedTokenomics.grantRole(advancedTokenomics.TOKENOMICS_ADMIN_ROLE(), address(dao));
 
         // AI Analytics Operator Roles
         aiAnalytics.grantRole(aiAnalytics.AI_OPERATOR_ROLE(), address(tournamentSystem));

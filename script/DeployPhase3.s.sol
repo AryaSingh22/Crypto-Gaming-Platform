@@ -242,26 +242,34 @@ contract DeployPhase3 is Script {
     function _configurePhase3() internal {
         console.log("Configuring Phase 3 contracts...");
 
-        // Configure governance token minting rights
+        // Configure governance token minting rights and DAO protocol permissions
         GovernanceToken governanceToken = GovernanceToken(deployment.governanceToken);
         governanceToken.grantRole(governanceToken.MINTER_ROLE(), deployment.gameFiDAO);
-        
+
         // Configure tournament system with advanced tokenomics
         TournamentSystem tournamentSystem = TournamentSystem(deployment.tournamentSystem);
         AdvancedTokenomics tokenomics = AdvancedTokenomics(deployment.advancedTokenomics);
-        
+        tokenomics.grantRole(tokenomics.TOKENOMICS_ADMIN_ROLE(), deployment.gameFiDAO);
+
         // Grant fee manager role to tournament system
         tokenomics.grantRole(tokenomics.FEE_MANAGER_ROLE(), address(tournamentSystem));
-        
+
         // Configure AI Analytics with operator roles
         AIAnalyticsEngine analytics = AIAnalyticsEngine(deployment.aiAnalyticsEngine);
         analytics.grantRole(analytics.AI_OPERATOR_ROLE(), deployment.tournamentSystem);
         analytics.grantRole(analytics.AI_OPERATOR_ROLE(), deployment.socialGameFi);
-        
+
         // Configure social system
         SocialGameFi social = SocialGameFi(deployment.socialGameFi);
         // Grant moderator roles (in production, this would be a multisig)
         social.grantRole(social.MODERATOR_ROLE(), msg.sender);
+
+        // Grant MonitoringSystem roles matching DeployAllLocal
+        MonitoringSystem monitoring = MonitoringSystem(deployment.monitoringSystem);
+        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(tournamentSystem));
+        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(social));
+        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(tokenomics));
+        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(analytics));
         
         console.log("Phase 3 configuration completed");
     }

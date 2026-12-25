@@ -30,6 +30,7 @@ contract TournamentSystemTest is Test {
         
         // Setup roles
         tournamentSystem.grantRole(tournamentSystem.TOURNAMENT_ADMIN_ROLE(), admin);
+        monitoringSystem.grantRole(monitoringSystem.MONITOR_ROLE(), address(tournamentSystem));
         
         vm.stopPrank();
         

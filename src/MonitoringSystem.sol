@@ -188,7 +188,7 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
         MetricType metricType,
         uint256 value,
         string calldata description
-    ) external onlyRole(MONITOR_ROLE) whenNotPaused {
+    ) external onlyRole(MONITOR_ROLE) {
         if (!metricEnabled[metricType]) return;
         
         // Check for circuit breaker conditions
@@ -222,7 +222,7 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
         string calldata alertType,
         address target,
         string calldata description
-    ) external onlyRole(SECURITY_ROLE) whenNotPaused {
+    ) external onlyRole(SECURITY_ROLE) {
         SecurityAlert memory alert = SecurityAlert({
             severity: severity,
             alertType: alertType,
@@ -501,20 +501,36 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
      */
     function _checkAlertThresholds(MetricType metricType, uint256 value) internal {
         uint256 threshold = alertThresholds[metricType];
-        if (threshold > 0 && value > threshold) {
+        if (threshold == 0) return;
+
+        bool isMinThreshold = metricType == MetricType.LiquidityHealth;
+        bool breached = isMinThreshold ? value < threshold : value > threshold;
+        if (breached) {
+            string memory alertType = isMinThreshold
+                ? "Threshold Below Minimum"
+                : "Threshold Exceeded";
+            string memory description = isMinThreshold
+                ? "Metric below minimum threshold: LiquidityHealth"
+                : string(abi.encodePacked(
+                    "Metric threshold exceeded: ",
+                    _metricTypeToString(metricType)
+                ));
             // Auto-raise alert for threshold breach
             securityAlerts.push(SecurityAlert({
                 severity: AlertSeverity.Warning,
-                alertType: "Threshold Exceeded",
+                alertType: alertType,
                 target: address(0),
                 timestamp: block.timestamp,
-                description: string(abi.encodePacked(
-                    "Metric threshold exceeded: ",
-                    _metricTypeToString(metricType)
-                )),
+                description: description,
                 resolved: false,
                 resolver: address(0)
             }));
+            emit SecurityAlertRaised(
+                securityAlerts.length - 1,
+                AlertSeverity.Warning,
+                alertType,
+                address(0)
+            );
         }
     }
 
@@ -536,8 +552,10 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
      * @param reason Reason for emergency stop
      */
     function _triggerEmergencyStop(string memory reason) internal {
-        _pause();
-        emit EmergencyStop(reason);
+        if (!paused()) {
+            _pause();
+            emit EmergencyStop(reason);
+        }
     }
 
     /**
@@ -587,6 +605,7 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
 
     // IMonitoringSystem implementation
     function recordEvent(string calldata eventType, uint256 eventData, address user) external override {
+        if (!hasRole(MONITOR_ROLE, msg.sender)) revert UnauthorizedSource();
         Metric memory metric = Metric({
             metricType: MetricType.UserActivity,
             value: eventData,
@@ -599,6 +618,9 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
     }
     
     function recordSecurityEvent(string calldata eventType, uint256 eventData, address user) external override {
+        if (!hasRole(MONITOR_ROLE, msg.sender) && !hasRole(SECURITY_ROLE, msg.sender)) {
+            revert UnauthorizedSource();
+        }
         SecurityAlert memory alert = SecurityAlert({
             severity: AlertSeverity.Warning,
             alertType: eventType,
@@ -613,6 +635,7 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
     }
     
     function recordGameEvent(string calldata gameType, uint256 eventData, address user) external override {
+        if (!hasRole(MONITOR_ROLE, msg.sender)) revert UnauthorizedSource();
         Metric memory metric = Metric({
             metricType: MetricType.UserActivity,
             value: eventData,
@@ -625,6 +648,7 @@ contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, Reentra
     }
     
     function recordTransaction(string calldata transactionType, uint256 amount, address user) external override {
+        if (!hasRole(MONITOR_ROLE, msg.sender)) revert UnauthorizedSource();
         Metric memory metric = Metric({
             metricType: MetricType.TransactionVolume,
             value: amount,

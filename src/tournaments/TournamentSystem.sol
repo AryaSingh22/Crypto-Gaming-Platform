@@ -91,6 +91,7 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     mapping(uint256 => Guild) public guilds;
     mapping(address => Player) public players;
     mapping(uint256 => string) public guildNFTMetadata; // NFT metadata for guild tokens
+    mapping(uint256 => mapping(address => bool)) public refundClaimed;
     
     // Tournament configuration
     uint256 public platformFee = 500; // 5% platform fee
@@ -113,6 +114,8 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     event PlayerRegistered(uint256 indexed tournamentId, address indexed player);
     event TournamentStarted(uint256 indexed tournamentId);
     event TournamentCompleted(uint256 indexed tournamentId, address indexed winner, uint256 prizeAmount);
+    event TournamentCancelled(uint256 indexed tournamentId);
+    event EntryFeeRefunded(uint256 indexed tournamentId, address indexed player, uint256 amount);
     
     event GuildCreated(uint256 indexed guildId, string name, address indexed owner);
     event PlayerJoinedGuild(address indexed player, uint256 indexed guildId);
@@ -174,7 +177,7 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
         uint256 requiredGuildLevel
     ) external onlyTournamentAdmin whenNotPaused returns (uint256) {
         require(bytes(name).length > 0, "Name cannot be empty");
-        require(maxParticipants <= MAX_PARTICIPANTS, "Too many participants");
+        require(maxParticipants >= 2 && maxParticipants <= MAX_PARTICIPANTS, "Invalid max participants");
         require(startTime > block.timestamp, "Invalid start time");
 
         uint256 tournamentId = ++tournamentCount;
@@ -266,6 +269,50 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     }
 
     /**
+     * @dev Cancel a tournament so entrants can pull-claim refunds.
+     * Admins may cancel before completion; anyone may cancel after startTime if fewer than 2 entrants joined.
+     */
+    function cancelTournament(uint256 tournamentId) external tournamentExists(tournamentId) {
+        Tournament storage tournament = tournaments[tournamentId];
+        require(
+            tournament.status != TournamentStatus.Completed &&
+            tournament.status != TournamentStatus.Cancelled,
+            "Cannot cancel tournament"
+        );
+
+        bool canPublicCancel = tournament.status == TournamentStatus.RegistrationOpen &&
+            block.timestamp >= tournament.startTime &&
+            tournament.participants.length < 2;
+
+        require(
+            hasRole(TOURNAMENT_ADMIN_ROLE, msg.sender) || canPublicCancel,
+            "Not authorized to cancel"
+        );
+
+        tournament.status = TournamentStatus.Cancelled;
+        emit TournamentCancelled(tournamentId);
+    }
+
+    /**
+     * @dev Pull-claim entry fee refund for a cancelled tournament
+     */
+    function claimRefund(uint256 tournamentId) external nonReentrant tournamentExists(tournamentId) {
+        Tournament storage tournament = tournaments[tournamentId];
+        require(tournament.status == TournamentStatus.Cancelled, "Tournament not cancelled");
+        require(tournament.isParticipant[msg.sender], "Not a participant");
+        require(!refundClaimed[tournamentId][msg.sender], "Refund already claimed");
+
+        uint256 refundAmount = tournament.entryFee;
+        require(refundAmount > 0, "No entry fee to refund");
+
+        refundClaimed[tournamentId][msg.sender] = true;
+        tournament.prizePool -= refundAmount;
+
+        require(gameToken.transfer(msg.sender, refundAmount), "Refund transfer failed");
+        emit EntryFeeRefunded(tournamentId, msg.sender, refundAmount);
+    }
+
+    /**
      * @dev Record game result and update ratings
      */
     function recordGameResult(
@@ -278,16 +325,18 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     ) external onlyRole(GAME_OPERATOR_ROLE) tournamentExists(tournamentId) {
         Tournament storage tournament = tournaments[tournamentId];
         require(tournament.status == TournamentStatus.InProgress, "Tournament not in progress");
+        require(player1 != player2, "Same player");
         require(tournament.isParticipant[player1] && tournament.isParticipant[player2], "Invalid participants");
+        require(winner == player1 || winner == player2 || winner == address(0), "Invalid winner");
 
         // Update tournament scores
         tournament.playerScores[player1] += player1Score;
         tournament.playerScores[player2] += player2Score;
 
         // Update skill ratings using ELO system
-        _updateSkillRatings(player1, player2, winner, tournament.gameType);
+        uint256 ratingChange = _updateSkillRatings(player1, player2, winner, tournament.gameType);
 
-        emit GameResultRecorded(player1, player2, winner, tournament.gameType, 0);
+        emit GameResultRecorded(player1, player2, winner, tournament.gameType, ratingChange);
     }
 
     /**
@@ -417,40 +466,51 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     /**
      * @dev Update skill ratings using ELO system
      */
-    function _updateSkillRatings(address player1, address player2, address winner, GameType gameType) internal {
+    function _updateSkillRatings(
+        address player1,
+        address player2,
+        address winner,
+        GameType gameType
+    ) internal returns (uint256) {
         Player storage p1 = players[player1];
         Player storage p2 = players[player2];
 
-        uint256 rating1 = p1.skillRating;
-        uint256 rating2 = p2.skillRating;
+        uint256 rating1 = p1.skillRating == 0 ? INITIAL_RATING : p1.skillRating;
+        uint256 rating2 = p2.skillRating == 0 ? INITIAL_RATING : p2.skillRating;
 
         // Calculate expected scores
         uint256 expected1 = _calculateExpectedScore(rating1, rating2);
         uint256 expected2 = 1000 - expected1; // Expected scores sum to 1000
 
-        // Actual scores (1000 for winner, 0 for loser)
-        uint256 actual1 = (winner == player1) ? 1000 : 0;
-        uint256 actual2 = (winner == player2) ? 1000 : 0;
+        // Actual scores (1000 for win, 500 for draw, 0 for loss)
+        uint256 actual1 = winner == address(0) ? 500 : (winner == player1 ? 1000 : 0);
+        uint256 actual2 = winner == address(0) ? 500 : (winner == player2 ? 1000 : 0);
 
-        // Update ratings
-        int256 change1 = int256(K_FACTOR * (actual1 - expected1)) / 1000;
-        int256 change2 = int256(K_FACTOR * (actual2 - expected2)) / 1000;
+        // Compute signed deltas before subtraction to avoid uint256 underflow
+        int256 change1 = (int256(K_FACTOR) * (int256(actual1) - int256(expected1))) / 1000;
+        int256 change2 = (int256(K_FACTOR) * (int256(actual2) - int256(expected2))) / 1000;
 
-        p1.skillRating = uint256(int256(rating1) + change1);
-        p2.skillRating = uint256(int256(rating2) + change2);
+        int256 newRating1 = int256(rating1) + change1;
+        int256 newRating2 = int256(rating2) + change2;
+
+        // Floor ratings at 1 so 0 remains the uninitialized sentinel
+        p1.skillRating = newRating1 > 0 ? uint256(newRating1) : 1;
+        p2.skillRating = newRating2 > 0 ? uint256(newRating2) : 1;
 
         // Update game-specific ratings
         p1.gameSpecificRatings[gameType] = p1.skillRating;
         p2.gameSpecificRatings[gameType] = p2.skillRating;
 
-        // Update win/loss records
+        // Update win/loss records (draws increment neither)
         if (winner == player1) {
             p1.totalWins++;
             p2.totalLosses++;
-        } else {
+        } else if (winner == player2) {
             p2.totalWins++;
             p1.totalLosses++;
         }
+
+        return change1 >= 0 ? uint256(change1) : uint256(-change1);
     }
 
     /**
