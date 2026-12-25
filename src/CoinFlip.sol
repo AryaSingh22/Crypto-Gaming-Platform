@@ -36,7 +36,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     uint16 private constant REQUEST_CONFIRMATIONS = 3;
 
     /// @notice VRF callback gas limit
-    uint32 private constant CALLBACK_GAS_LIMIT = 200000;
+    uint32 private constant CALLBACK_GAS_LIMIT = 400000;
 
     /// @notice Number of random words to request
     uint32 private constant NUM_WORDS = 1;
@@ -62,6 +62,12 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     /// @notice Total open exposure (sum of potential payouts)
     uint256 public totalOpenExposure;
 
+    /// @notice Total gross payouts owed to settled winners whose instant payout was deferred
+    uint256 public totalPendingPayouts;
+
+    /// @notice Pending gross payout owed per bet ID if PrizePool payout failed during callback
+    mapping(uint256 => uint256) public pendingPayouts;
+
     /// @notice Next bet ID
     uint256 public nextBetId;
 
@@ -83,6 +89,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     /// @notice Events
     event BetPlaced(uint256 indexed betId, address indexed player, uint256 amount, Side side, uint256 requestId);
     event BetSettled(uint256 indexed betId, address indexed player, bool won, uint256 payout, uint256 randomWord);
+    event PayoutDeferred(uint256 indexed betId, address indexed player, uint256 grossPayout);
+    event PayoutClaimed(uint256 indexed betId, address indexed player, uint256 grossPayout);
     event BetCancelled(uint256 indexed betId, address indexed player, uint256 refund);
     event MinBetUpdated(uint256 newMinBet);
     event MaxBetUpdated(uint256 newMaxBet);
@@ -93,6 +101,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     error InvalidBetAmount();
     error InsufficientVaultBalance();
     error ExceedsMaxExposure();
+    error PrizePoolPaused();
+    error NoPendingPayout();
     error NoPassRequired();
     error BetAlreadySettled();
     error BetNotFound();
@@ -172,14 +182,15 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     function placeBet(Side side, uint256 amount) external override requiresPass whenNotPaused nonReentrant {
         if (uint8(side) > uint8(Side.Tails)) revert InvalidSide();
         if (amount < minBet || amount > maxBet) revert InvalidBetAmount();
+        if (prizePool.paused()) revert PrizePoolPaused();
 
         // Calculate potential payout (2x bet amount)
         uint256 potentialPayout = amount * 2;
 
-        // Check vault can cover the payout and exposure limits
+        // Check vault can cover the payout, deferred payouts, and exposure limits
         uint256 vaultBalance = prizePool.getAvailableBalance();
         if (vaultBalance < potentialPayout) revert InsufficientVaultBalance();
-        if (totalOpenExposure + potentialPayout > vaultBalance) revert ExceedsMaxExposure();
+        if (totalOpenExposure + totalPendingPayouts + potentialPayout > vaultBalance) revert ExceedsMaxExposure();
 
         // Transfer bet amount from player
         gameToken.safeTransferFrom(msg.sender, address(this), amount);
@@ -259,18 +270,48 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
         // Mark bet as settled
         bet.settled = true;
 
-        if (won) {
-            // Player wins - pay out via prize pool
-            prizePool.payout(bet.player, payout);
-        }
-
-        // Return remaining bet amount to prize pool (house keeps losing bets)
         uint256 remainingAmount = uint256(bet.amount);
-        if (remainingAmount > 0) {
+        if (won) {
+            // Try instant payout via PrizePool; if paused or temporarily underfunded,
+            // keep the player's stake here and record a claimable payout so the win is never lost.
+            // Note: PrizePool routes the house fee to treasury, keeping the pool EV-zero by design.
+            try prizePool.payout(bet.player, payout) {
+                if (remainingAmount > 0) {
+                    gameToken.safeTransfer(address(prizePool), remainingAmount);
+                }
+            } catch {
+                pendingPayouts[betId] = payout;
+                totalPendingPayouts += payout;
+                emit PayoutDeferred(betId, bet.player, payout);
+            }
+        } else if (remainingAmount > 0) {
+            // Return losing bet stake to prize pool
             gameToken.safeTransfer(address(prizePool), remainingAmount);
         }
 
         emit BetSettled(betId, bet.player, won, payout, randomWord);
+    }
+
+    /**
+     * @notice Claim a deferred winning payout once the PrizePool can pay it
+     * @param betId ID of the winning bet with a pending payout
+     */
+    function claimPayout(uint256 betId) external nonReentrant {
+        uint256 payout = pendingPayouts[betId];
+        if (payout == 0) revert NoPendingPayout();
+
+        Bet storage bet = bets[betId];
+        pendingPayouts[betId] = 0;
+        totalPendingPayouts -= payout;
+
+        prizePool.payout(bet.player, payout);
+
+        uint256 stake = uint256(bet.amount);
+        if (stake > 0) {
+            gameToken.safeTransfer(address(prizePool), stake);
+        }
+
+        emit PayoutClaimed(betId, bet.player, payout);
     }
 
     /**
@@ -345,7 +386,10 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     function emergencyWithdraw(address to, uint256 amount) external onlyRole(DEFAULT_ADMIN_ROLE) whenPaused {
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
-        
+        uint256 reserved = totalPendingPayouts / 2;
+        uint256 available = gameToken.balanceOf(address(this));
+        if (available < reserved || amount > available - reserved) revert InsufficientVaultBalance();
+
         gameToken.safeTransfer(to, amount);
     }
 

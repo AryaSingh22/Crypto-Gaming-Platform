@@ -22,66 +22,97 @@ contract EconTest is Test {
         address[3] memory us=[a,b,c]; for(uint i;i<3;i++){ t.transfer(us[i],20_000e18); vm.startPrank(us[i]); t.approve(address(s),type(uint256).max); t.approve(address(lot),type(uint256).max); t.approve(address(up),type(uint256).max); vm.stopPrank(); }
         t.approve(address(s),type(uint256).max);
     }
-    // reserve can only ever be filled while nobody is staked
+    // reserve can always be topped up while users are staked, and APY drops to 0 when exhausted
     function test_ReserveCannotBeToppedUp() public {
         s.distributeRewards(1e18); // tiny reserve so that it exhausts quickly
         vm.prank(a); s.stake(1000e18,0); vm.warp(1_700_000_000+365 days);
         s.setMinStakeAmount(100e18); vm.prank(a); s.claimRewards(0); assertEq(s.rewardReserve(),0,"exhausted");
-        s.distributeRewards(100_000e18); assertEq(s.rewardReserve(),0,"top-up did not reach the reserve");
+        assertEq(s.getAPY(0,GamePass.Tier.Bronze),0,"APY is 0 when reserve exhausted");
+        s.distributeRewards(100_000e18); assertEq(s.rewardReserve(),100_000e18,"top-up reaches the reserve");
+        assertGt(s.getAPY(0,GamePass.Tier.Bronze),0,"APY restored after top-up");
         vm.prank(a); s.claimRewards(0);
-        vm.warp(1_700_000_000+730 days); assertEq(s.getPendingRewards(a,0),0,"earns nothing for a year");
-        assertGt(s.getAPY(0,GamePass.Tier.Bronze),0,"but APY still advertised"); emit log_named_uint("advertised APY bps",s.getAPY(0,GamePass.Tier.Bronze));
+        vm.warp(1_700_000_000+730 days); assertGt(s.getPendingRewards(a,0),0,"earns rewards after top-up");
     }
     function test_DustStakerCapturesInitialFunding() public {
         vm.prank(a); s.stake(100e18,0); uint256 x=t.balanceOf(a);
         s.distributeRewards(100_000e18); // what the deploy scripts do as "fund rewards"
-        vm.prank(a); s.withdraw(0); emit log_named_decimal_uint("captured by 100 GAME staker",t.balanceOf(a)-x-100e18,18);
-        assertGt(t.balanceOf(a)-x,99_000e18);
+        vm.prank(a); s.withdraw(0);
+        assertEq(t.balanceOf(a)-x,100e18,"dust staker cannot flash-capture reserve funding");
+        assertEq(s.rewardReserve(),100_000e18,"funding remains in reserve");
     }
     function test_OneGoldPassBoostsManyWallets() public {
         p.adminMint(a,GamePass.Tier.Gold); address[3] memory us=[a,b,c];
-        for(uint i;i<3;i++){ vm.prank(us[i]); s.stake(100e18,4); assertEq(s.positionWeight(us[i],0),450e18); if(i<2){ vm.prank(us[i]); p.transferFrom(us[i],us[i+1],1);} }
+        for(uint i;i<3;i++){
+            vm.prank(us[i]); s.stake(100e18,4);
+            uint256 expected = i == 0 ? 450e18 : 300e18;
+            assertEq(s.positionWeight(us[i],0),expected,"only first wallet gets Gold boost while staked");
+            if(i<2){ vm.prank(us[i]); p.transferFrom(us[i],us[i+1],1);}
+        }
+        vm.warp(block.timestamp+365 days);
+        vm.prank(a); s.withdraw(0);
+        assertEq(s.passBoundTo(1),address(0),"pass unbound after position withdrawn");
+        vm.prank(c); s.stake(100e18,4);
+        assertEq(s.positionWeight(c,1),450e18,"new owner gets boost once previous stake ends");
     }
     function test_PauseBreaksLock() public {
         vm.prank(a); s.stake(100e18,4); vm.prank(b); s.stake(100e18,0); s.distributeRewards(1000e18); s.pause();
-        uint256 x=t.balanceOf(a); vm.prank(a); s.emergencyWithdraw(0); emit log_named_decimal_uint("365d locker exits day 0 with rewards",t.balanceOf(a)-x-100e18,18); assertGt(t.balanceOf(a),x+700e18);
+        vm.prank(a); vm.expectRevert(StakingPool.StakeStillLocked.selector); s.emergencyWithdraw(0);
+        uint256 x=t.balanceOf(b); vm.prank(b); s.emergencyWithdraw(0);
+        assertEq(t.balanceOf(b)-x,100e18,"unlocked staker exits with principal only on day 0");
     }
-    // Lottery has 0% house take, referral pays 2%+ of gross volume from treasury => risk-free
+    // Lottery takes a 10% treasury fee and caps referral payouts by that fee => no risk-free arbitrage
     function test_LotteryReferralArbitrage() public {
-        // attacker controls a (referrer w/ Gold pass) + 5 fresh Sybils, is the only participant
         p.adminMint(a,GamePass.Tier.Gold); vm.prank(a); ref.registerWithReferral("","A");
-        address[5] memory z; for(uint i;i<5;i++){ z[i]=address(uint160(0x9000+i)); vm.prank(a); t.transfer(z[i],1000*1e18); /* fund */ }
-        // 20 tickets each
+        address[5] memory z; for(uint i;i<5;i++){ z[i]=address(uint160(0x9000+i)); vm.prank(a); t.transfer(z[i],1000*1e18); }
         for(uint i;i<5;i++){ vm.startPrank(z[i]); ref.registerWithReferral("A",string(abi.encodePacked("Z",bytes1(uint8(65+i))))); t.approve(address(lot),type(uint256).max); lot.buyTickets(20); vm.stopPrank(); }
         uint256 before=20_000e18; vm.warp(block.timestamp+7 days); lot.drawLottery(); uint256 r=lot.getCurrentLottery().vrfRequestId; vrf.fulfillRandomWords(r,address(lot));
         (address[] memory w,)=lot.getRoundWinners(1); for(uint i;i<w.length;i++){ vm.prank(w[i]); try lot.claimPrize(1) {} catch {} }
         uint256 tot=t.balanceOf(a); for(uint i;i<5;i++) tot+=t.balanceOf(z[i]);
-        assertGt(tot,before); emit log_named_decimal_uint("profit on 5000 GAME staked for one round",tot-before,18);
+        assertLt(tot,before,"sybil lottery loop must lose money");
+        emit log_named_decimal_uint("net loss on 5000 GAME staked for one round",before-tot,18);
     }
     function test_TierRewardRateIgnored() public {
         ref.setReferralTier(0,0,10_000,0,"x"); // 100% rate at tier 0
         vm.prank(a); ref.registerWithReferral("","A"); vm.prank(b); ref.registerWithReferral("A","B");
-        uint256 x=t.balanceOf(a); vm.prank(b); lot.buyTickets(1); assertEq(t.balanceOf(a)-x,1e18,"still 2% of 50");
+        uint256 x=t.balanceOf(a); vm.prank(b); lot.buyTickets(1);
+        assertEq(t.balanceOf(a)-x,5e18,"tier rate honored up to 10% lottery fee cap");
+        uint256 x2=t.balanceOf(a); vm.prank(address(lot)); ref.recordActivity(b,ReferralSystem.ActivityType.GamePlay,50e18);
+        assertEq(t.balanceOf(a)-x2,50e18,"direct recordActivity honors full 100% tier rate");
     }
     function test_UnpaidRewardsRecordedAsPaid() public {
         vm.prank(a); ref.registerWithReferral("","A"); vm.prank(b); ref.registerWithReferral("A","B");
         ref.setTreasury(address(0xDEAD1)); vm.prank(b); lot.buyTickets(1);
-        ReferralSystem.ActivityRecord[] memory h=ref.getUserActivityHistory(b,1,1); assertEq(h[0].rewards,1e18); assertEq(ref.getUserReferralData(a).totalRewards,0);
+        ReferralSystem.ActivityRecord[] memory h=ref.getUserActivityHistory(b,1,1);
+        assertEq(h[0].rewards,0,"unpaid reward must be recorded as 0");
+        assertEq(ref.getUserReferralData(a).totalRewards,0);
     }
     function test_ReleasedCodeHijack() public {
         vm.prank(a); ref.registerWithReferral("","ALICE"); vm.prank(a); ref.updateReferralCode("ALICE2");
-        vm.prank(b); ref.registerWithReferral("","ALICE"); vm.prank(c); ref.registerWithReferral("ALICE","C");
-        assertEq(ref.getUserReferralData(c).referrer,b);
+        vm.prank(b); vm.expectRevert(ReferralSystem.CodeAlreadyExists.selector); ref.registerWithReferral("","ALICE");
     }
     function test_BuyerOfPassLockedOutOfUpgrades() public {
         p.adminMint(a,GamePass.Tier.Bronze); vm.startPrank(a); up.startStakeUpgrade(1,2); p.transferFrom(a,b,1); vm.stopPrank();
         vm.warp(block.timestamp+400 days);
-        vm.prank(b); vm.expectRevert(PassUpgrade.TokenBeingUpgraded.selector); up.instantUpgrade(1,0);
         vm.prank(b); vm.expectRevert(PassUpgrade.TokenNotOwned.selector); up.completeStakeUpgrade(1);
+        vm.prank(b); up.instantUpgrade(1,0);
+        assertEq(uint8(p.tierOf(1)),1,"buyer can upgrade transferred pass");
+        uint256 aBefore=t.balanceOf(a);
+        vm.prank(a); up.completeStakeUpgrade(1);
+        assertEq(t.balanceOf(a)-aBefore,2000e18,"original staker recovers stake");
+        assertEq(uint8(p.tierOf(1)),1,"buyer upgrade preserved");
     }
     function test_UpgradeLostIfCapHit() public {
         p.adminMint(a,GamePass.Tier.Bronze); vm.prank(a); up.startStakeUpgrade(1,2); p.adminMint(b,GamePass.Tier.Silver); p.setTierSupplyCap(GamePass.Tier.Silver,1);
-        vm.warp(block.timestamp+30 days); vm.prank(a); up.completeStakeUpgrade(1); assertEq(uint8(p.tierOf(1)),0); vm.prank(a); vm.expectRevert(PassUpgrade.UpgradeAlreadyCompleted.selector); up.completeStakeUpgrade(1);
+        vm.warp(block.timestamp+30 days);
+        uint256 aBefore=t.balanceOf(a);
+        vm.prank(a); up.completeStakeUpgrade(1);
+        assertEq(t.balanceOf(a)-aBefore,2000e18,"stake returned immediately even when cap hit");
+        assertEq(uint8(p.tierOf(1)),0,"still bronze while cap hit");
+        p.setTierSupplyCap(GamePass.Tier.Silver,2);
+        vm.prank(a); up.completeStakeUpgrade(1);
+        assertEq(uint8(p.tierOf(1)),1,"upgrade completes once cap opens");
+        assertEq(t.balanceOf(a)-aBefore,2000e18,"stake not withdrawn twice");
+        vm.prank(a); vm.expectRevert(PassUpgrade.UpgradeAlreadyCompleted.selector); up.completeStakeUpgrade(1);
     }
     function test_BurnDuringPendingUpgradeUnreachable() public {
         for(uint i;i<3;i++) p.adminMint(a,GamePass.Tier.Bronze); vm.startPrank(a); up.startStakeUpgrade(2,2);

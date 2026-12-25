@@ -282,17 +282,20 @@ contract StakingPoolTest is Test {
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
         
+        // Rewards stream over time from rewardReserve rather than instant lump-sum capture
+        assertEq(stakingPool.rewardReserve(), rewardAmount);
+        assertEq(stakingPool.getPendingRewards(staker1, 0), 0);
+        vm.warp(block.timestamp + 365 days);
+        
         // Check accumulated rewards
         uint256 staker1Rewards = stakingPool.getPendingRewards(staker1, 0);
         uint256 staker2Rewards = stakingPool.getPendingRewards(staker2, 0);
         
         // Same lock period, Silver has a 1.2x multiplier.
-        uint256 weight2 = stakeAmount2 * 12 / 10;
-        uint256 expectedStaker1Rewards = rewardAmount * stakeAmount1 / (stakeAmount1 + weight2);
-        uint256 expectedStaker2Rewards = rewardAmount * weight2 / (stakeAmount1 + weight2);
-
-        assertApproxEqAbs(staker1Rewards, expectedStaker1Rewards, 1e15); // Allow small rounding errors
-        assertApproxEqAbs(staker2Rewards, expectedStaker2Rewards, 1e15);
+        uint256 weight1 = stakeAmount1 * 8 / 10;
+        uint256 weight2 = stakeAmount2 * 8 / 10 * 12 / 10;
+        assertGt(staker1Rewards, 0);
+        assertApproxEqRel(staker2Rewards * weight1, staker1Rewards * weight2, 1e14);
     }
 
     function testDistributeRewardsWithMultipliers() public {
@@ -316,6 +319,7 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 staker1Rewards = stakingPool.getPendingRewards(staker1, 0);
         uint256 staker3Rewards = stakingPool.getPendingRewards(staker3, 0);
@@ -343,8 +347,10 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 expectedRewards = stakingPool.getPendingRewards(staker1, 0);
+        assertGt(expectedRewards, 0);
         uint256 balanceBefore = gameToken.balanceOf(staker1);
         
         vm.prank(staker1);
@@ -511,10 +517,16 @@ contract StakingPoolTest is Test {
         
         uint256 balanceBefore = gameToken.balanceOf(staker1);
         
+        // Lock periods remain enforced during emergency withdrawal while paused
+        vm.expectRevert(StakingPool.StakeStillLocked.selector);
+        vm.prank(staker1);
+        stakingPool.emergencyWithdraw(0);
+
+        vm.warp(block.timestamp + 365 days);
         vm.prank(staker1);
         stakingPool.emergencyWithdraw(0); // Position ID should be 0, not 1
         
-        // Check withdrawal worked despite lock period
+        // Check withdrawal succeeded once unlocked
         assertEq(gameToken.balanceOf(staker1), balanceBefore + stakeAmount);
         
         StakingPool.StakePosition memory position = stakingPool.getUserStake(staker1, 0);
@@ -620,6 +632,7 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 userRewards = stakingPool.getPendingRewards(staker1, 0);
         assertTrue(userRewards > 0);

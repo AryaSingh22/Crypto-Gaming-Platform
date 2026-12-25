@@ -249,7 +249,10 @@ contract LotteryTest is Test {
         lottery.claimPrize(1);
         vm.prank(player1);
         lottery.claimPrize(1);
-        assertEq(gameToken.balanceOf(player1), 10_000e18);
+        uint256 cost = TICKET_PRICE * 99 / 100;
+        uint256 treasuryFee = (cost * 1000) / 10000;
+        assertEq(gameToken.balanceOf(player1), 10_000e18 - treasuryFee);
+        assertEq(gameToken.balanceOf(treasury), 1_000_000e18 + treasuryFee);
         vm.expectRevert(Lottery.PrizeAlreadyClaimed.selector);
         vm.prank(player1);
         lottery.claimPrize(1);
@@ -267,8 +270,11 @@ contract LotteryTest is Test {
         vrfCoordinator.fulfillRandomWords(1, address(lottery));
         vm.prank(player3);
         lottery.claimPrize(1);
+        uint256 cost = TICKET_PRICE * 5 * 95 / 100;
+        uint256 treasuryFee = (cost * 1000) / 10000;
         assertEq(gameToken.balanceOf(address(lottery)), 0);
-        assertEq(gameToken.balanceOf(player3), 10_000e18);
+        assertEq(gameToken.balanceOf(player3), 10_000e18 - treasuryFee);
+        assertEq(gameToken.balanceOf(treasury), 1_000_000e18 + treasuryFee);
     }
 
     function testSetTicketPrice() public {

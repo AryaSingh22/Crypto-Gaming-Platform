@@ -179,13 +179,14 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
             transferOwnership(admin);
         }
 
-        // Set default prize distribution (50%, 30%, 20%, 0%, 0%)
+        // Set default prize distribution (50%, 25%, 15%, 0%, 10% house take)
+        // Ensures house take exceeds maximum referral payouts to prevent risk-free arbitrage.
         prizeDistribution = PrizeDistribution({
             firstPlace: 5000,
-            secondPlace: 3000, 
-            thirdPlace: 2000,
+            secondPlace: 2500, 
+            thirdPlace: 1500,
             prizePool: 0,
-            treasury: 0
+            treasury: 1000
         });
 
         // Start first lottery
@@ -217,8 +218,15 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
         round.prizeAmount += totalCost;
 
         if (address(referrals) != address(0)) {
-            try referrals.recordActivity(msg.sender, ReferralSystem.ActivityType.GamePlay, totalCost) {}
-            catch { emit ReferralSkipped(msg.sender); }
+            uint256 feeBudget = (totalCost * prizeDistribution.treasury) / 10000;
+            try referrals.recordActivityWithFee(
+                msg.sender,
+                ReferralSystem.ActivityType.GamePlay,
+                totalCost,
+                feeBudget
+            ) {} catch {
+                emit ReferralSkipped(msg.sender);
+            }
         }
         emit TicketPurchased(currentRound, msg.sender, ticketCount, totalCost);
     }
@@ -321,6 +329,7 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
         external 
         onlyRole(LOTTERY_ADMIN_ROLE) 
     {
+        if (lotteryRounds[currentRound].totalTickets > 0) revert AlreadyDrawn();
         if (newDistribution.firstPlace + newDistribution.secondPlace + 
             newDistribution.thirdPlace + newDistribution.prizePool + 
             newDistribution.treasury != 10000) {

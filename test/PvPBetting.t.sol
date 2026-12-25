@@ -275,12 +275,12 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted provider
+        // Add independent trusted provider (participants cannot submit results for their own bets)
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
+        pvpBetting.setTrustedProvider(player3, true);
         
-        // Player1 submits result (claims victory)
-        vm.prank(player1);
+        // Independent provider submits result (player1 victory)
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         
         PvPBetting.Bet memory bet = pvpBetting.getBet(1);
@@ -307,18 +307,19 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted providers
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
+        pvpBetting.setTrustedProvider(player3, true);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(provider2, true);
         
-        // Player1 claims victory
-        vm.prank(player1);
+        // Provider 1 submits player1 victory
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         
-        // Player2 claims victory (conflicting)
-        vm.prank(player2);
+        // Provider 2 submits conflicting player2 victory
+        vm.prank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         
         PvPBetting.Bet memory bet = pvpBetting.getBet(1);
@@ -410,16 +411,17 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted provider
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
+        pvpBetting.setTrustedProvider(player3, true);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(provider2, true);
         
         // Create dispute
-        vm.prank(player1);
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
-        vm.prank(player2);
+        vm.prank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         
         // Admin resolves dispute
@@ -516,18 +518,19 @@ contract PvPBettingTest is Test {
         pvpBetting.acceptBet(1, false);
         vm.stopPrank();
         
-        // Add trusted provider
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
+        pvpBetting.setTrustedProvider(player3, true);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(provider2, true);
         
         // Create dispute by submitting conflicting results
-        vm.startPrank(player1);
+        vm.startPrank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         vm.stopPrank();
         
-        vm.startPrank(player2);
+        vm.startPrank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         vm.stopPrank();
         

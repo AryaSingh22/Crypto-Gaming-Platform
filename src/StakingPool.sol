@@ -77,6 +77,12 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
     uint256 private constant SCALE = 1e36;
     mapping(address => mapping(uint256 => uint256)) public positionWeight;
     mapping(address => mapping(uint256 => uint256)) private rewardIndex;
+    /// @notice Wallet currently holding an active staking boost from a given pass token ID
+    mapping(uint256 => address) public passBoundTo;
+    /// @notice Number of active positions boosted by a given pass token ID
+    mapping(uint256 => uint256) public passBoundPositions;
+    /// @notice Pass token ID providing a boost for a given user position (0 if none)
+    mapping(address => mapping(uint256 => uint256)) public positionBoostToken;
 
     /// @notice Last reward update time
     uint256 public lastRewardUpdateTime;
@@ -203,10 +209,15 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         });
 
         // Snapshot the boost so transfers and configuration changes cannot
-        // retroactively reprice rewards that have already accrued.
+        // retroactively reprice rewards that have already accrued, and bind each
+        // boosting pass to one wallet while its boosted positions remain active.
         uint256 weight = amount * lockPeriod.multiplier / 10000;
-        if (gamePass.hasPass(msg.sender)) {
-            weight = weight * tierMultipliers[gamePass.getHighestTier(msg.sender)] / 10000;
+        (uint256 boostTokenId, uint256 tierMult) = _selectBoostPass(msg.sender);
+        if (boostTokenId != 0) {
+            weight = weight * tierMult / 10000;
+            passBoundTo[boostTokenId] = msg.sender;
+            passBoundPositions[boostTokenId]++;
+            positionBoostToken[msg.sender][positionId] = boostTokenId;
         }
         if (weight == 0) revert InvalidMultiplier();
         totalWeight += weight;
@@ -234,6 +245,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         position.withdrawn = true;
         totalStaked -= position.amount;
         totalWeight -= positionWeight[msg.sender][positionId];
+        _releaseBoostPass(msg.sender, positionId);
 
         // Transfer staked amount back
         gameToken.safeTransfer(msg.sender, position.amount);
@@ -247,7 +259,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @notice Emergency withdrawal during a pause
+     * @notice Emergency withdrawal during a pause (lock periods remain enforced)
      * @param positionId Position ID to withdraw
      */
     function emergencyWithdraw(uint256 positionId) external whenPaused nonReentrant {
@@ -255,6 +267,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         
         if (position.amount == 0) revert StakeNotFound();
         if (position.withdrawn) revert StakeAlreadyWithdrawn();
+        if (block.timestamp < position.unlockTime) revert StakeStillLocked();
 
         _updateRewards();
         uint256 rewards = _calculatePositionRewards(msg.sender, positionId);
@@ -262,8 +275,9 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         position.withdrawn = true;
         totalStaked -= position.amount;
         totalWeight -= positionWeight[msg.sender][positionId];
+        _releaseBoostPass(msg.sender, positionId);
 
-        // Emergency exits during a platform pause return principal in full.
+        // Emergency exits during a platform pause return unlocked principal in full.
         gameToken.safeTransfer(msg.sender, position.amount);
         if (rewards > 0) {
             gameToken.safeTransfer(msg.sender, rewards);
@@ -305,12 +319,8 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         
         _updateRewards();
         
-        if (totalWeight > 0) {
-            accRewardPerShare += amount * SCALE / totalWeight;
-        } else {
-            rewardReserve += amount;
-        }
-        
+        // Always fund the time-streamed reserve so active dust stakers cannot flash-capture top-ups.
+        rewardReserve += amount;
         totalRewardsDistributed += amount;
         
         emit RewardsDistributed(amount);
@@ -462,7 +472,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         view 
         returns (uint256) 
     {
-        if (lockPeriodId >= lockPeriodCount) return 0;
+        if (lockPeriodId >= lockPeriodCount || rewardReserve == 0) return 0;
         
         uint256 baseAPY = baseRewardRate * 365 days * 10000 / 1e18; // Convert to basis points
         baseAPY = (baseAPY * lockPeriods[lockPeriodId].multiplier) / 10000;
@@ -537,6 +547,31 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         if (position.amount == 0 || position.withdrawn) return 0;
         uint256 index = accRewardPerShare + _accrual() * SCALE / totalWeight;
         return positionWeight[user][positionId] * (index - rewardIndex[user][positionId]) / SCALE;
+    }
+
+    function _selectBoostPass(address user) internal view returns (uint256 bestTokenId, uint256 bestMultiplier) {
+        uint256 balance = gamePass.balanceOf(user);
+        bestMultiplier = 10000;
+        for (uint256 i = 0; i < balance; i++) {
+            uint256 tokenId = gamePass.tokenOfOwnerByIndex(user, i);
+            address boundTo = passBoundTo[tokenId];
+            if (boundTo != address(0) && boundTo != user) continue;
+            uint256 mult = tierMultipliers[gamePass.tierOf(tokenId)];
+            if (mult > bestMultiplier) {
+                bestMultiplier = mult;
+                bestTokenId = tokenId;
+            }
+        }
+    }
+
+    function _releaseBoostPass(address user, uint256 positionId) internal {
+        uint256 boostTokenId = positionBoostToken[user][positionId];
+        if (boostTokenId != 0) {
+            positionBoostToken[user][positionId] = 0;
+            if (--passBoundPositions[boostTokenId] == 0) {
+                delete passBoundTo[boostTokenId];
+            }
+        }
     }
 
     /**

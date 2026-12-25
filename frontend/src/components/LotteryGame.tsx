@@ -95,7 +95,7 @@ export default function LotteryGame() {
         <h3>{fmt(state?.round.prizeAmount)} GAME jackpot</h3>
         <p>
           {String(state?.round.totalTickets ?? '—')} entries. Up to three winning tickets split the pot
-          50%, 30% and 20%. Unfilled shares go to first place.
+          50%, 25% and 15%, with 10% going to the treasury. Unfilled shares go to first place.
         </p>
         <h3>Past draws</h3>
         {!draws.length && <p>Results appear here after the first draw.</p>}

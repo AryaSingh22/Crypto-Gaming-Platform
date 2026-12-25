@@ -68,6 +68,8 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         uint256 stakePositionId;
         uint256 completionTime;
         bool completed;
+        bool stakeWithdrawn;
+        bool detached;
     }
 
     /// @notice Mapping from upgrade ID to pending upgrade
@@ -81,6 +83,9 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Mapping to track if token is being upgraded
     mapping(uint256 => bool) public tokenBeingUpgraded;
+
+    /// @notice Active pending upgrade ID for a token (0 if none)
+    mapping(uint256 => uint256) public activeUpgradeForToken;
 
     /// @notice Events
     event UpgradePathAdded(
@@ -105,6 +110,19 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         address indexed user,
         uint256 indexed tokenId,
         GamePass.Tier newTier
+    );
+
+    event UpgradeDeferredCapReached(
+        uint256 indexed upgradeId,
+        address indexed user,
+        uint256 indexed tokenId,
+        GamePass.Tier targetTier
+    );
+
+    event StakeReturnedWithoutUpgrade(
+        uint256 indexed upgradeId,
+        address indexed user,
+        uint256 indexed tokenId
     );
     
     event InstantUpgrade(
@@ -173,6 +191,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      */
     function instantUpgrade(uint256 tokenId, uint256 pathId) external whenNotPaused nonReentrant {
         if (gamePass.ownerOf(tokenId) != msg.sender) revert TokenNotOwned();
+        _clearStaleUpgrade(tokenId);
         if (tokenBeingUpgraded[tokenId]) revert TokenBeingUpgraded();
         if (pathId >= upgradePathCount) revert InvalidUpgradePath();
 
@@ -195,6 +214,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      */
     function startStakeUpgrade(uint256 tokenId, uint256 pathId) external whenNotPaused nonReentrant {
         if (gamePass.ownerOf(tokenId) != msg.sender) revert TokenNotOwned();
+        _clearStaleUpgrade(tokenId);
         if (tokenBeingUpgraded[tokenId]) revert TokenBeingUpgraded();
         if (pathId >= upgradePathCount) revert InvalidUpgradePath();
 
@@ -216,11 +236,14 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
             targetTier: path.toTier,
             stakePositionId: position,
             completionTime: block.timestamp + path.duration,
-            completed: false
+            completed: false,
+            stakeWithdrawn: false,
+            detached: false
         });
 
         userPendingUpgrades[msg.sender].push(upgradeId);
         tokenBeingUpgraded[tokenId] = true;
+        activeUpgradeForToken[tokenId] = upgradeId;
 
         emit UpgradeStarted(upgradeId, msg.sender, tokenId, path.fromTier, path.toTier, path.method);
     }
@@ -237,17 +260,39 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         if (upgrade.completed) revert UpgradeAlreadyCompleted();
         if (block.timestamp < upgrade.completionTime) revert UpgradeNotReady();
 
-        upgrade.completed = true;
-        tokenBeingUpgraded[upgrade.tokenId] = false;
+        if (!upgrade.stakeWithdrawn) {
+            upgrade.stakeWithdrawn = true;
+            uint256 balance = gameToken.balanceOf(address(this));
+            stakingPool.withdraw(upgrade.stakePositionId);
+            gameToken.safeTransfer(msg.sender, gameToken.balanceOf(address(this)) - balance);
+        }
 
-        uint256 balance = gameToken.balanceOf(address(this));
-        stakingPool.withdraw(upgrade.stakePositionId);
-        gameToken.safeTransfer(msg.sender, gameToken.balanceOf(address(this)) - balance);
-        // A transferred or capped pass must never block recovery of the stake.
-        if (gamePass.ownerOf(upgrade.tokenId) != msg.sender) return;
-        try gamePass.upgradeTier(upgrade.tokenId, upgrade.targetTier) {} catch { return; }
+        // A transferred or burned pass must never block recovery of the stake.
+        address currentOwner;
+        try gamePass.ownerOf(upgrade.tokenId) returns (address o) {
+            currentOwner = o;
+        } catch {
+            currentOwner = address(0);
+        }
+        if (upgrade.detached || currentOwner != msg.sender) {
+            upgrade.completed = true;
+            if (!upgrade.detached) {
+                tokenBeingUpgraded[upgrade.tokenId] = false;
+                activeUpgradeForToken[upgrade.tokenId] = 0;
+            }
+            emit StakeReturnedWithoutUpgrade(upgradeId, msg.sender, upgrade.tokenId);
+            return;
+        }
 
-        emit UpgradeCompleted(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        // If the target tier cap is hit, keep the upgrade retryable once capacity opens.
+        try gamePass.upgradeTier(upgrade.tokenId, upgrade.targetTier) {
+            upgrade.completed = true;
+            tokenBeingUpgraded[upgrade.tokenId] = false;
+            activeUpgradeForToken[upgrade.tokenId] = 0;
+            emit UpgradeCompleted(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        } catch {
+            emit UpgradeDeferredCapReached(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        }
     }
 
     /**
@@ -269,6 +314,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         // Verify ownership and tier of all tokens
         for (uint256 i = 0; i < tokenIds.length; i++) {
             if (gamePass.ownerOf(tokenIds[i]) != msg.sender) revert TokenNotOwned();
+            _clearStaleUpgrade(tokenIds[i]);
             if (tokenBeingUpgraded[tokenIds[i]]) revert TokenBeingUpgraded();
             
             GamePass.Tier tier = gamePass.tierOf(tokenIds[i]);
@@ -453,6 +499,28 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      */
     function _executeUpgrade(uint256 tokenId, GamePass.Tier newTier) internal {
         gamePass.upgradeTier(tokenId, newTier);
+    }
+
+    /**
+     * @notice Detach a stale pending stake upgrade if the pass has been transferred or burned
+     * @dev Original staker keeps their right to recover staked tokens via completeStakeUpgrade
+     */
+    function _clearStaleUpgrade(uint256 tokenId) internal {
+        if (!tokenBeingUpgraded[tokenId]) return;
+        uint256 oldId = activeUpgradeForToken[tokenId];
+        if (oldId == 0) return;
+        PendingUpgrade storage oldUpgrade = pendingUpgrades[oldId];
+        address owner;
+        try gamePass.ownerOf(tokenId) returns (address o) {
+            owner = o;
+        } catch {
+            owner = address(0);
+        }
+        if (owner != oldUpgrade.user) {
+            oldUpgrade.detached = true;
+            tokenBeingUpgraded[tokenId] = false;
+            activeUpgradeForToken[tokenId] = 0;
+        }
     }
 
     /**

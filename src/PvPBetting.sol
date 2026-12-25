@@ -34,7 +34,7 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     uint16 private constant REQUEST_CONFIRMATIONS = 3;
 
     /// @notice VRF callback gas limit
-    uint32 private constant CALLBACK_GAS_LIMIT = 200000;
+    uint32 private constant CALLBACK_GAS_LIMIT = 300000;
 
     /// @notice Number of random words to request
     uint32 private constant NUM_WORDS = 1;
@@ -147,6 +147,7 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     error NotBetParticipant();
     error DisputeWindowClosed();
     error NotTrustedProvider();
+    error ParticipantCannotSubmitResult();
     error TooManyActiveBets();
     error InsufficientFunds();
 
@@ -328,6 +329,9 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         
         if (bet.creator == address(0)) revert BetNotFound();
         if (bet.status != BetStatus.WaitingResult) revert BetNotAccepted();
+        if (msg.sender == bet.creator || msg.sender == bet.opponent) {
+            revert ParticipantCannotSubmitResult();
+        }
         if (winner != bet.creator && winner != bet.opponent && winner != address(0)) {
             revert NotBetParticipant();
         }
@@ -569,9 +573,13 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         userActiveBets[bet.creator]--;
         userActiveBets[bet.opponent]--;
 
+        uint256 feeToTreasury = platformFee;
         if (bet.winner == address(0)) {
-            // Draw - refund both parties minus half fee each
-            uint256 refund = bet.amount - (platformFee / 2);
+            // Draw - split fee evenly and drop any odd 1-wei remainder so 2 * refund + feeToTreasury == totalPot
+            uint256 feePerPlayer = platformFee / 2;
+            uint256 refund = bet.amount - feePerPlayer;
+            feeToTreasury = feePerPlayer * 2;
+            payout = refund * 2;
             gameToken.safeTransfer(bet.creator, refund);
             gameToken.safeTransfer(bet.opponent, refund);
         } else {
@@ -580,8 +588,8 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         }
 
         // Transfer platform fee
-        if (platformFee > 0) {
-            gameToken.safeTransfer(treasury, platformFee);
+        if (feeToTreasury > 0) {
+            gameToken.safeTransfer(treasury, feeToTreasury);
         }
 
         emit BetCompleted(betId, bet.winner, payout);
