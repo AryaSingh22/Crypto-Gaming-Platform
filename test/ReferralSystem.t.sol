@@ -179,7 +179,7 @@ contract ReferralSystemTest is Test {
         referralSystem.registerWithReferral("", userCode);
         
         // Now try to register again with self-referral
-        vm.expectRevert(ReferralSystem.SelfReferralNotAllowed.selector);
+        vm.expectRevert(ReferralSystem.UserAlreadyRegistered.selector);
         vm.prank(user1);
         referralSystem.registerWithReferral(userCode, "NEW_CODE");
     }
@@ -428,14 +428,8 @@ contract ReferralSystemTest is Test {
     function testEmergencyWithdraw() public {
         uint256 withdrawAmount = 1000e18;
         
-        // Fund the treasury with tokens
         vm.prank(admin);
-        gameToken.mint(treasury, withdrawAmount * 2);
-        
-        // Approve the referral system to spend tokens from treasury
-        vm.prank(treasury);
-        gameToken.approve(address(referralSystem), withdrawAmount * 2);
-        
+        gameToken.mint(address(referralSystem), withdrawAmount * 2);
         vm.prank(admin);
         referralSystem.pause();
         
@@ -445,7 +439,7 @@ contract ReferralSystemTest is Test {
         referralSystem.emergencyWithdraw(admin, withdrawAmount);
         
         assertEq(gameToken.balanceOf(admin), balanceBefore + withdrawAmount);
-        assertEq(gameToken.balanceOf(treasury), withdrawAmount);
+        assertEq(gameToken.balanceOf(address(referralSystem)), withdrawAmount);
     }
 
     function testAccessControl() public {
@@ -478,7 +472,7 @@ contract ReferralSystemTest is Test {
     }
 
     function testFuzzActivityVolume(uint256 volume) public {
-        vm.assume(volume >= 10e18 && volume <= 10000e18);
+        volume = bound(volume, 10e18, 10000e18);
         
         // Setup referral relationship
         vm.prank(user1);

@@ -331,13 +331,28 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
             revert NotBetParticipant();
         }
 
+        if (bet.betType == BetType.CoinFlip || resultHash == bytes32(0)) revert BetNotAccepted();
+        if (bet.resultHash != bytes32(0)) {
+            if (block.timestamp > bet.disputeDeadline) revert DisputeWindowClosed();
+            if (winner != bet.winner || resultHash != bet.resultHash) {
+                bet.status = BetStatus.Disputed;
+                emit BetDisputed(betId, msg.sender);
+            }
+            return;
+        }
+        bet.disputeDeadline = block.timestamp + DISPUTE_WINDOW;
         bet.resultHash = resultHash;
         bet.winner = winner;
-        bet.status = BetStatus.Completed;
-
-        _distributePayout(betId);
-
         emit ResultSubmitted(betId, resultHash, msg.sender);
+    }
+
+    /// @notice Release escrow once the result can no longer be contested.
+    function finalizeResult(uint256 betId) external nonReentrant {
+        Bet storage bet = bets[betId];
+        if (bet.status != BetStatus.WaitingResult || bet.resultHash == bytes32(0)) revert BetNotAccepted();
+        if (block.timestamp <= bet.disputeDeadline) revert BetNotAccepted();
+        bet.status = BetStatus.Completed;
+        _distributePayout(betId);
     }
 
     /**
@@ -349,7 +364,7 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
         
         if (bet.creator == address(0)) revert BetNotFound();
         if (msg.sender != bet.creator && msg.sender != bet.opponent) revert NotBetParticipant();
-        if (bet.status != BetStatus.Completed) revert BetAlreadyCompleted();
+        if (bet.status != BetStatus.WaitingResult || bet.resultHash == bytes32(0)) revert BetAlreadyCompleted();
         if (block.timestamp > bet.disputeDeadline) revert DisputeWindowClosed();
 
         bet.status = BetStatus.Disputed;

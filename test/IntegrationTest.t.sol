@@ -37,7 +37,7 @@ contract IntegrationTest is Test {
     VRFCoordinatorV2Mock public vrfCoordinator;
     
     address public admin = address(0x1);
-    address public treasury = address(0x2);
+    address public treasury = makeAddr("treasury");
     address public player1 = address(0x3);
     address public player2 = address(0x4);
     address public player3 = address(0x5);
@@ -52,6 +52,7 @@ contract IntegrationTest is Test {
     function setUp() public {
         // Deploy VRF Mock
         vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
+        vm.prank(admin);
         vrfCoordinator.createSubscription();
         vrfCoordinator.fundSubscription(SUBSCRIPTION_ID, 10 ether);
         
@@ -168,6 +169,10 @@ contract IntegrationTest is Test {
         // Enable public minting for GamePass
         gamePass.setPublicMintEnabled(true);
         
+        gamePass.grantRole(gamePass.UPGRADER_ROLE(), address(passUpgrade));
+        stakingPool.grantRole(stakingPool.REWARD_DISTRIBUTOR_ROLE(), revenueSource);
+        lottery.setReferrals(referralSystem);
+        gameToken.mint(admin, 100_000e18);
         // Fund PrizePool and treasury
         gameToken.approve(address(prizePool), 100_000e18);
         prizePool.deposit(100_000e18);
@@ -180,9 +185,9 @@ contract IntegrationTest is Test {
         
         // Approve spending for treasury (for referral rewards)
         gameToken.mint(treasury, 100_000e18);
-        gameToken.approve(address(referralSystem), 100_000e18);
-        
         vm.stopPrank();
+        vm.prank(treasury);
+        gameToken.approve(address(referralSystem), 100_000e18);
     }
 
     function testCompleteUserJourney() public {
@@ -231,7 +236,7 @@ contract IntegrationTest is Test {
         vm.expectEmit(true, true, false, true);
         emit BetSettled(1, player1, true, betAmount * 2, 0);
         
-        vrfCoordinator.fulfillRandomWords(requestId, address(coinFlip));
+        vrfCoordinator.fulfillRandomWordsWithOverride(requestId, address(coinFlip), new uint256[](1));
         
         // Verify payout
         bet = coinFlip.getBet(1);
@@ -332,7 +337,9 @@ contract IntegrationTest is Test {
         PvPBetting.Bet memory bet = pvpBetting.getBet(1);
         assertEq(bet.creator, player1);
         assertEq(bet.opponent, player2);
-        assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.Accepted));
+        assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.WaitingResult));
+        vrfCoordinator.fulfillRandomWords(bet.vrfRequestId, address(pvpBetting));
+        assertEq(uint8(pvpBetting.getBet(1).status), uint8(PvPBetting.BetStatus.Completed));
         
         // Step 7: Player lists NFT on marketplace
         vm.prank(player1);
@@ -447,7 +454,7 @@ contract IntegrationTest is Test {
         // Emergency withdraw should work even with lock period
         uint256 balanceBefore = gameToken.balanceOf(player1);
         vm.prank(player1);
-        stakingPool.emergencyWithdraw(1);
+        stakingPool.emergencyWithdraw(0);
         uint256 balanceAfter = gameToken.balanceOf(player1);
         
         assertEq(balanceAfter - balanceBefore, 5000e18);
@@ -521,7 +528,8 @@ contract IntegrationTest is Test {
         vm.prank(player3);
         gameToken.approve(address(marketplace), 1200e18);
         vm.prank(player3);
-        marketplace.buyFixedPrice(2);  // Changed from buyNFT(1) to buyFixedPrice(2)
+        marketplace.buyFixedPrice(1);
+        assertEq(gamePass.ownerOf(2), player3);
         
         // Verify economic balance
         assertTrue(gameToken.totalSupply() <= initialSupply + 1000e18); // Allow for some inflation from rewards

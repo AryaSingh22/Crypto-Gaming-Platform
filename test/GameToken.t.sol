@@ -238,7 +238,7 @@ contract GameTokenTest is Test {
 
     // Fuzz tests
     function testFuzzMinting(uint256 amount) public {
-        vm.assume(amount > 0 && amount <= MAX_SUPPLY - INITIAL_SUPPLY);
+        amount = bound(amount, 1, MAX_SUPPLY - INITIAL_SUPPLY);
         
         vm.prank(minter);
         gameToken.mint(user1, amount);
@@ -248,8 +248,8 @@ contract GameTokenTest is Test {
     }
 
     function testFuzzBurning(uint256 mintAmount, uint256 burnAmount) public {
-        vm.assume(mintAmount > 0 && mintAmount <= MAX_SUPPLY - INITIAL_SUPPLY);
-        vm.assume(burnAmount <= mintAmount);
+        mintAmount = bound(mintAmount, 1, MAX_SUPPLY - INITIAL_SUPPLY);
+        burnAmount = bound(burnAmount, 1, mintAmount);
         
         vm.prank(minter);
         gameToken.mint(user1, mintAmount);

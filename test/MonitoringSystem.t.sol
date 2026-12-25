@@ -347,10 +347,10 @@ contract MonitoringSystemTest is Test {
         monitoringSystem.blacklistAddress(user1, "Test");
         assertFalse(monitoringSystem.isAddressSafe(user1));
         
-        // Whitelisted address should be safe even if blacklisted
+        // An explicit blacklist must take precedence over the whitelist
         vm.prank(security);
         monitoringSystem.whitelistAddress(user1, "Test");
-        assertTrue(monitoringSystem.isAddressSafe(user1));
+        assertFalse(monitoringSystem.isAddressSafe(user1));
         
         // High risk address should not be safe
         vm.prank(security);
@@ -573,10 +573,6 @@ contract MonitoringSystemTest is Test {
     }
     
     function testAuthorizedPause() public {
-        // Only accounts with PAUSER_ROLE should be able to pause
-        vm.prank(admin);
-        // Fixed: The pause function is internal, so we can't call it directly from tests
-        // We'll test the pause functionality through the emergency stop mechanism instead
         vm.expectEmit(false, false, false, true);
         emit EmergencyStop("Test emergency stop");
         

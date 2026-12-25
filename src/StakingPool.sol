@@ -70,8 +70,13 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
     /// @notice Reward rate per second per token (in wei)
     uint256 public baseRewardRate;
 
-    /// @notice Accumulated reward per share (scaled by 1e18)
+    /// @notice Accumulated reward per share (scaled by 1e36)
     uint256 public accRewardPerShare;
+    uint256 public totalWeight;
+    uint256 public rewardReserve;
+    uint256 private constant SCALE = 1e36;
+    mapping(address => mapping(uint256 => uint256)) public positionWeight;
+    mapping(address => mapping(uint256 => uint256)) private rewardIndex;
 
     /// @notice Last reward update time
     uint256 public lastRewardUpdateTime;
@@ -155,7 +160,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         // Set default values
         minStakeAmount = 100e18; // 100 GAME
         emergencyWithdrawalPenalty = 1000; // 10%
-        baseRewardRate = 1e15; // ~3.15% APY base rate (1e15 wei per second per token)
+        baseRewardRate = 1e9; // ~3.15% per year at 1x, subject to available reserve
         lastRewardUpdateTime = block.timestamp;
 
         // Set default lock periods
@@ -197,6 +202,16 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
             withdrawn: false
         });
 
+        // Snapshot the boost so transfers and configuration changes cannot
+        // retroactively reprice rewards that have already accrued.
+        uint256 weight = amount * lockPeriod.multiplier / 10000;
+        if (gamePass.hasPass(msg.sender)) {
+            weight = weight * tierMultipliers[gamePass.getHighestTier(msg.sender)] / 10000;
+        }
+        if (weight == 0) revert InvalidMultiplier();
+        totalWeight += weight;
+        positionWeight[msg.sender][positionId] = weight;
+        rewardIndex[msg.sender][positionId] = accRewardPerShare;
         totalStaked += amount;
 
         emit Staked(msg.sender, positionId, amount, lockPeriodId, block.timestamp + lockPeriod.duration);
@@ -218,6 +233,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         
         position.withdrawn = true;
         totalStaked -= position.amount;
+        totalWeight -= positionWeight[msg.sender][positionId];
 
         // Transfer staked amount back
         gameToken.safeTransfer(msg.sender, position.amount);
@@ -231,10 +247,10 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @notice Emergency withdraw with penalty
+     * @notice Emergency withdrawal during a pause
      * @param positionId Position ID to withdraw
      */
-    function emergencyWithdraw(uint256 positionId) external nonReentrant {
+    function emergencyWithdraw(uint256 positionId) external whenPaused nonReentrant {
         StakePosition storage position = userStakes[msg.sender][positionId];
         
         if (position.amount == 0) revert StakeNotFound();
@@ -245,25 +261,15 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         
         position.withdrawn = true;
         totalStaked -= position.amount;
+        totalWeight -= positionWeight[msg.sender][positionId];
 
-        // Calculate penalty
-        uint256 penalty = (position.amount * emergencyWithdrawalPenalty) / 10000;
-        uint256 withdrawAmount = position.amount - penalty;
-
-        // Transfer penalized amount
-        gameToken.safeTransfer(msg.sender, withdrawAmount);
-        
-        // Transfer penalty to treasury
-        if (penalty > 0) {
-            gameToken.safeTransfer(treasury, penalty);
-        }
-
-        // Transfer rewards if any (no penalty on rewards)
+        // Emergency exits during a platform pause return principal in full.
+        gameToken.safeTransfer(msg.sender, position.amount);
         if (rewards > 0) {
             gameToken.safeTransfer(msg.sender, rewards);
         }
 
-        emit Withdrawn(msg.sender, positionId, withdrawAmount, rewards, true);
+        emit Withdrawn(msg.sender, positionId, position.amount, rewards, true);
     }
 
     /**
@@ -280,6 +286,7 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         uint256 rewards = _calculatePositionRewards(msg.sender, positionId);
         
         if (rewards > 0) {
+            rewardIndex[msg.sender][positionId] = accRewardPerShare;
             position.accumulatedRewards = 0;
             position.lastRewardTime = block.timestamp;
             gameToken.safeTransfer(msg.sender, rewards);
@@ -298,8 +305,10 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
         
         _updateRewards();
         
-        if (totalStaked > 0) {
-            accRewardPerShare += (amount * 1e18) / totalStaked;
+        if (totalWeight > 0) {
+            accRewardPerShare += amount * SCALE / totalWeight;
+        } else {
+            rewardReserve += amount;
         }
         
         totalRewardsDistributed += amount;
@@ -507,47 +516,27 @@ contract StakingPool is AccessControl, Pausable, ReentrancyGuard {
     /**
      * @notice Update global reward accounting
      */
+    function _accrual() private view returns (uint256) {
+        if (totalWeight == 0 || block.timestamp <= lastRewardUpdateTime) return 0;
+        uint256 elapsed = block.timestamp - lastRewardUpdateTime;
+        uint256 accrued = elapsed * baseRewardRate * totalWeight / 1e18;
+        return accrued < rewardReserve ? accrued : rewardReserve;
+    }
+
     function _updateRewards() internal {
-        if (block.timestamp <= lastRewardUpdateTime) return;
-        
-        if (totalStaked > 0) {
-            uint256 timeElapsed = block.timestamp - lastRewardUpdateTime;
-            timeElapsed = timeElapsed * baseRewardRate * totalStaked / 1e18;
-            accRewardPerShare += (timeElapsed * 1e18) / totalStaked;
+        uint256 accrued = _accrual();
+        if (accrued != 0) {
+            rewardReserve -= accrued;
+            accRewardPerShare += accrued * SCALE / totalWeight;
         }
-        
         lastRewardUpdateTime = block.timestamp;
     }
 
-    /**
-     * @notice Calculate rewards for a specific position
-     * @param user User address
-     * @param positionId Position ID
-     * @return Reward amount
-     */
-    function _calculatePositionRewards(address user, uint256 positionId) 
-        internal 
-        view 
-        returns (uint256) 
-    {
+    function _calculatePositionRewards(address user, uint256 positionId) internal view returns (uint256) {
         StakePosition storage position = userStakes[user][positionId];
         if (position.amount == 0 || position.withdrawn) return 0;
-
-        // Calculate time-based rewards
-        uint256 timeElapsed = block.timestamp - position.lastRewardTime;
-        uint256 baseReward = timeElapsed * baseRewardRate * position.amount / 1e18;
-
-        // Apply lock period multiplier
-        LockPeriod storage lockPeriod = lockPeriods[position.lockPeriodId];
-        baseReward = (baseReward * lockPeriod.multiplier) / 10000;
-
-        // Apply NFT tier multiplier
-        if (gamePass.hasPass(user)) {
-            GamePass.Tier userTier = gamePass.getHighestTier(user);
-            baseReward = (baseReward * tierMultipliers[userTier]) / 10000;
-        }
-        
-        return position.accumulatedRewards + baseReward;
+        uint256 index = accRewardPerShare + _accrual() * SCALE / totalWeight;
+        return positionWeight[user][positionId] * (index - rewardIndex[user][positionId]) / SCALE;
     }
 
     /**

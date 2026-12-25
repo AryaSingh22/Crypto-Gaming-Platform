@@ -39,6 +39,7 @@ contract CrossChainBridgeTest is Test {
     );
 
     function setUp() public {
+        validator = vm.addr(validatorPrivateKey);
         vm.startPrank(admin);
 
         // Deploy tokens
@@ -61,7 +62,7 @@ contract CrossChainBridgeTest is Test {
         vm.prank(admin);
         gameToken.mint(user, 1000e18);
         vm.prank(user);
-        gamePass.mint{value: 0.01 ether}();
+        gamePass.mintPass{value: 0.01 ether}(user, GamePass.Tier.Gold);
     }
 
     function testInitialState() public view {

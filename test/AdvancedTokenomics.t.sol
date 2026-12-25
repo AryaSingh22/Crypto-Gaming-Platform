@@ -19,7 +19,7 @@ contract AdvancedTokenomicsTest is Test {
         vm.startPrank(admin);
         
         gameToken = new GameToken("Game Token", "GAME", 1_000_000e18, 0, admin, admin);
-        monitoringSystem = new MonitoringSystem();
+        monitoringSystem = new MonitoringSystem(admin);
         
         tokenomics = new AdvancedTokenomics(
             address(gameToken),

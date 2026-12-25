@@ -297,6 +297,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
 
         listing.status = ListingStatus.Sold;
 
+        gameToken.safeTransferFrom(msg.sender, address(this), listing.price);
         _executeSale(listingId, msg.sender, listing.price);
 
         emit ListingSold(listingId, listing.seller, msg.sender, listing.tokenId, listing.price);
@@ -424,7 +425,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @param newFee New fee in basis points (0-10000)
      */
     function setMarketplaceFee(uint16 newFee) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newFee <= 10000, "Fee cannot exceed 100%");
+        require(uint256(newFee) + royaltyFee <= 10000, "Fee cannot exceed 100%");
         marketplaceFee = newFee;
         emit MarketplaceFeeUpdated(newFee);
     }
@@ -434,7 +435,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @param newFee New fee in basis points (0-10000)
      */
     function setRoyaltyFee(uint16 newFee) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newFee <= 10000, "Fee cannot exceed 100%");
+        require(uint256(newFee) + marketplaceFee <= 10000, "Fee cannot exceed 100%");
         royaltyFee = newFee;
         emit RoyaltyFeeUpdated(newFee);
     }

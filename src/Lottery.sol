@@ -10,6 +10,7 @@ import "@chainlink/contracts/src/v0.8/interfaces/VRFCoordinatorV2Interface.sol";
 import "@chainlink/contracts/src/v0.8/VRFConsumerBaseV2.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
+import "./ReferralSystem.sol";
 
 /**
  * @title Lottery
@@ -60,6 +61,12 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
 
     /// @notice Ticket price in GAME tokens
     uint256 public ticketPrice;
+    ReferralSystem public referrals;
+    event ReferralSkipped(address indexed player);
+
+    function setReferrals(ReferralSystem system) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        referrals = system;
+    }
 
     /// @notice Current lottery round
     uint256 public currentRound;
@@ -199,37 +206,19 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
             revert ExceedsMaxTickets();
         }
 
-        uint256 totalCost = ticketCount * ticketPrice;
+        (uint256 totalCost, uint256 entries) = quoteTickets(msg.sender, ticketCount);
         
-        // Apply discount for NFT pass holders
-        uint256 discount = _getTicketDiscount(msg.sender);
-        if (discount > 0) {
-            totalCost = (totalCost * (10000 - discount)) / 10000;
-        }
-
-        // Transfer payment
         gameToken.safeTransferFrom(msg.sender, address(this), totalCost);
-
-        // Record tickets
-        userTickets[currentRound][msg.sender] += ticketCount;
-        
-        // Add ticket entries
-        for (uint256 i = 0; i < ticketCount; i++) {
-            ticketOwners[currentRound].push(msg.sender);
-        }
-        
-        round.totalTickets += ticketCount;
+        userTickets[currentRound][msg.sender] = userCurrentTickets + ticketCount;
+        address[] storage owners = ticketOwners[currentRound];
+        for (uint256 i; i < entries; ++i) owners.push(msg.sender);
+        round.totalTickets += entries;
         round.prizeAmount += totalCost;
 
-        // Add bonus tickets for higher tier NFT holders
-        uint256 bonusTickets = _getBonusTickets(msg.sender, ticketCount);
-        if (bonusTickets > 0) {
-            for (uint256 i = 0; i < bonusTickets; i++) {
-                ticketOwners[currentRound].push(msg.sender);
-            }
-            round.totalTickets += bonusTickets;
+        if (address(referrals) != address(0)) {
+            try referrals.recordActivity(msg.sender, ReferralSystem.ActivityType.GamePlay, totalCost) {}
+            catch { emit ReferralSkipped(msg.sender); }
         }
-
         emit TicketPurchased(currentRound, msg.sender, ticketCount, totalCost);
     }
 
@@ -240,7 +229,7 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         LotteryRound storage round = lotteryRounds[currentRound];
         
         if (block.timestamp < round.endTime) revert LotteryNotEnded();
-        if (round.drawn) revert AlreadyDrawn();
+        if (round.drawn || round.vrfRequestId != 0) revert AlreadyDrawn();
         if (round.totalTickets == 0) {
             // No tickets sold, start new round
             _startNewLottery();
@@ -291,23 +280,18 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         
         if (!round.drawn) revert LotteryNotEnded();
         
-        // Find winner index
-        uint256 winnerIndex = type(uint256).max;
-        for (uint256 i = 0; i < round.winners.length; i++) {
+        bool winner;
+        uint256 prizeAmount;
+        for (uint256 i; i < round.winners.length; ++i) {
             if (round.winners[i] == msg.sender) {
-                winnerIndex = i;
-                break;
+                winner = true;
+                prizeAmount += round.winnerPrizes[i];
+                round.winnerPrizes[i] = 0;
             }
         }
-        
-        if (winnerIndex == type(uint256).max) revert NotWinner();
-        
-        uint256 prizeAmount = round.winnerPrizes[winnerIndex];
+        if (!winner) revert NotWinner();
         if (prizeAmount == 0) revert PrizeAlreadyClaimed();
-        
-        // Mark as claimed
-        round.winnerPrizes[winnerIndex] = 0;
-        
+
         // Transfer prize
         gameToken.safeTransfer(msg.sender, prizeAmount);
         
@@ -426,30 +410,15 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         round.winners = new address[](numWinners);
         round.winnerPrizes = new uint256[](numWinners);
         
-        // Track selected indices to avoid duplicates
-        uint256[] memory selectedIndices = new uint256[](numWinners);
-        uint256 nonce = 0;
-        
-        for (uint256 i = 0; i < numWinners; i++) {
-            uint256 winnerIndex;
-            bool isUnique;
-            
-            // Find unique winner
-            do {
-                winnerIndex = uint256(keccak256(abi.encode(randomWord, nonce))) % tickets.length;
-                nonce++;
-                
-                // Check if this index was already selected
-                isUnique = true;
-                for (uint256 j = 0; j < i; j++) {
-                    if (selectedIndices[j] == winnerIndex) {
-                        isUnique = false;
-                        break;
-                    }
-                }
-            } while (!isUnique && nonce < 1000); // Prevent infinite loop
-            
-            selectedIndices[i] = winnerIndex;
+        // Partial Fisher-Yates sampling. At most three iterations, no retry loop.
+        uint256[3] memory selected;
+        uint256 allocated;
+        for (uint256 i; i < numWinners; ++i) {
+            uint256 winnerIndex = uint256(keccak256(abi.encode(randomWord, i))) % (tickets.length - i);
+            selected[i] = winnerIndex;
+            for (uint256 j = i; j > 0; --j) {
+                if (winnerIndex == selected[j - 1]) winnerIndex = tickets.length - j;
+            }
             address winner = tickets[winnerIndex];
             round.winners[i] = winner;
             
@@ -460,6 +429,7 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
             else prizePercentage = prizeDistribution.thirdPlace;
             
             uint256 prizeAmount = (round.prizeAmount * prizePercentage) / 10000;
+            allocated += prizeAmount;
             round.winnerPrizes[i] = prizeAmount;
         }
         
@@ -467,6 +437,8 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         uint256 prizePoolShare = (round.prizeAmount * prizeDistribution.prizePool) / 10000;
         uint256 treasuryShare = (round.prizeAmount * prizeDistribution.treasury) / 10000;
         
+        // Unfilled places and rounding dust go to first place.
+        round.winnerPrizes[0] += round.prizeAmount - allocated - prizePoolShare - treasuryShare;
         if (prizePoolShare > 0) {
             gameToken.safeTransfer(address(prizePool), prizePoolShare);
         }
@@ -478,42 +450,16 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         emit WinnersSelected(roundId, round.winners, round.winnerPrizes);
     }
 
-    /**
-     * @notice Get ticket discount based on NFT pass tier
-     * @param user User address
-     * @return Discount in basis points
-     */
-    function _getTicketDiscount(address user) internal view returns (uint256) {
-        if (!gamePass.hasPass(user)) return 0;
-        
-        GamePass.Tier highestTier = gamePass.getHighestTier(user);
-        
-        if (highestTier == GamePass.Tier.Gold) return 500;      // 5% discount
-        if (highestTier == GamePass.Tier.Silver) return 300;    // 3% discount
-        if (highestTier == GamePass.Tier.Bronze) return 100;    // 1% discount
-        
-        return 0;
-    }
-
-    /**
-     * @notice Get bonus tickets based on NFT pass tier
-     * @param user User address
-     * @param ticketCount Purchased ticket count
-     * @return Number of bonus tickets
-     */
-    function _getBonusTickets(address user, uint256 ticketCount) internal view returns (uint256) {
-        if (!gamePass.hasPass(user)) return 0;
-        
-        GamePass.Tier highestTier = gamePass.getHighestTier(user);
-        
-        if (highestTier == GamePass.Tier.Gold) {
-            return ticketCount / 5;  // 1 bonus per 5 tickets
-        }
-        if (highestTier == GamePass.Tier.Silver) {
-            return ticketCount / 10; // 1 bonus per 10 tickets
-        }
-        
-        return 0; // Bronze gets discount but no bonus tickets
+    /// @notice Single source of truth for the checkout total and bonus entries.
+    function quoteTickets(address user, uint256 count) public view returns (uint256 cost, uint256 entries) {
+        cost = count * ticketPrice;
+        entries = count;
+        if (!gamePass.hasPass(user)) return (cost, entries);
+        GamePass.Tier tier = gamePass.getHighestTier(user);
+        uint256 discount = tier == GamePass.Tier.Gold ? 500 : tier == GamePass.Tier.Silver ? 300 : 100;
+        cost = cost * (10000 - discount) / 10000;
+        if (tier == GamePass.Tier.Gold) entries += count / 5;
+        else if (tier == GamePass.Tier.Silver) entries += count / 10;
     }
 
     /**

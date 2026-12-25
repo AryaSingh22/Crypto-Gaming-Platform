@@ -7,6 +7,7 @@ import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "./GamePass.sol";
+import "./GameToken.sol";
 import "./StakingPool.sol";
 
 /**
@@ -181,11 +182,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         GamePass.Tier currentTier = gamePass.tierOf(tokenId);
         if (currentTier != path.fromTier) revert InvalidTier();
 
-        // Burn tokens for upgrade
-        gameToken.safeTransferFrom(msg.sender, treasury, path.cost);
-
-        // Upgrade the NFT (requires admin approval to call GamePass mint/burn)
-        // This is a simplified version - in practice, you'd need a more sophisticated upgrade mechanism
+        GameToken(address(gameToken)).burnFrom(msg.sender, path.cost);
         _executeUpgrade(tokenId, path.toTier);
 
         emit InstantUpgrade(msg.sender, tokenId, path.fromTier, path.toTier, path.cost);
@@ -207,23 +204,17 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         GamePass.Tier currentTier = gamePass.tierOf(tokenId);
         if (currentTier != path.fromTier) revert InvalidTier();
 
-        // Approve and stake tokens
         gameToken.safeTransferFrom(msg.sender, address(this), path.cost);
         gameToken.approve(address(stakingPool), path.cost);
-        
-        // Find appropriate lock period for upgrade duration
-        // uint256 lockPeriodId = _findLockPeriod(path.duration);
-        
-        // This would need to be called by this contract to stake on behalf of user
-        // stakingPool.stake(path.cost, lockPeriodId);
-
+        uint256 position = stakingPool.userPositionCount(address(this));
+        stakingPool.stake(path.cost, 0);
         uint256 upgradeId = nextUpgradeId++;
         
         pendingUpgrades[upgradeId] = PendingUpgrade({
             user: msg.sender,
             tokenId: tokenId,
             targetTier: path.toTier,
-            stakePositionId: 0, // Would be returned from stake call
+            stakePositionId: position,
             completionTime: block.timestamp + path.duration,
             completed: false
         });
@@ -249,8 +240,12 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         upgrade.completed = true;
         tokenBeingUpgraded[upgrade.tokenId] = false;
 
-        // Execute the upgrade
-        _executeUpgrade(upgrade.tokenId, upgrade.targetTier);
+        uint256 balance = gameToken.balanceOf(address(this));
+        stakingPool.withdraw(upgrade.stakePositionId);
+        gameToken.safeTransfer(msg.sender, gameToken.balanceOf(address(this)) - balance);
+        // A transferred or capped pass must never block recovery of the stake.
+        if (gamePass.ownerOf(upgrade.tokenId) != msg.sender) return;
+        try gamePass.upgradeTier(upgrade.tokenId, upgrade.targetTier) {} catch { return; }
 
         emit UpgradeCompleted(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
     }
@@ -283,9 +278,9 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         // Choose the first token to upgrade, burn the rest
         uint256 upgradeTokenId = tokenIds[0];
         
-        // Burn other tokens (this would require GamePass to have a burn function)
+        // Burning reverts on repeated IDs, including the pass to upgrade.
         for (uint256 i = 1; i < tokenIds.length; i++) {
-            // gamePass.burn(tokenIds[i]); // Would need burn function in GamePass
+            gamePass.burnForUpgrade(tokenIds[i]);
         }
 
         // Execute upgrade on the remaining token
@@ -457,16 +452,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      * @param newTier New tier
      */
     function _executeUpgrade(uint256 tokenId, GamePass.Tier newTier) internal {
-        // This is a simplified version. In practice, you'd need:
-        // 1. A burn function in GamePass
-        // 2. Ability to mint specific tiers
-        // 3. Proper metadata updates
-        
-        // For now, this would require admin intervention or
-        // GamePass contract modifications to support upgrades
-        
-        // Pseudo-code:
-        // gamePass.upgradeTier(tokenId, newTier);
+        gamePass.upgradeTier(tokenId, newTier);
     }
 
     /**

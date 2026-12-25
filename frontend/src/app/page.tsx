@@ -1,44 +1,66 @@
-'use client';
+'use client'
 
-import React from 'react';
-import Header from '@/components/Header';
-import GameDashboard from '@/components/GameDashboard';
+import { useEffect, useState } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import Header from '@/components/Header'
+import GameDashboard from '@/components/GameDashboard'
+import CoinFlipGame from '@/components/CoinFlipGame'
+import PvPBetting from '@/components/PvPBetting'
+import LotteryGame from '@/components/LotteryGame'
+import PassSection from '@/components/PassSection'
+import NFTMarketplace from '@/components/NFTMarketplace'
+import StakingInterface from '@/components/StakingInterface'
+import RecentActivity from '@/components/RecentActivity'
+import ReferralSystem from '@/components/ReferralSystem'
+import { useGame } from '@/lib/platform'
 
-export default function HomePage() {
+const pages = {
+  lobby: GameDashboard,
+  coin: CoinFlipGame,
+  duel: PvPBetting,
+  lottery: LotteryGame,
+  passes: PassSection,
+  market: NFTMarketplace,
+  staking: StakingInterface,
+  ranks: () => <RecentActivity ranks />,
+  referrals: ReferralSystem,
+}
+export default function Home() {
+  const [page, setPage] = useState<keyof typeof pages>('lobby')
+  const { failed, reload } = useGame()
+  useEffect(() => {
+    const change = () => {
+      const id = location.hash.slice(1)
+      setPage(Object.hasOwn(pages, id) ? (id as keyof typeof pages) : 'lobby')
+      window.scrollTo(0, 0)
+    }
+    change()
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  const Page = pages[page]
   return (
-    <div className="min-h-screen">
-      <Header />
-      
-      <main className="container mx-auto px-4 py-8">
-        <div className="mb-8">
-          <h1 className="text-4xl md:text-6xl font-bold text-center mb-4 bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
-            Crypto Gaming Platform
-          </h1>
-          <p className="text-xl text-gray-300 text-center max-w-2xl mx-auto">
-            Experience provably fair gaming with NFT passes and utility tokens. 
-            Play CoinFlip and win big on the blockchain!
-          </p>
-        </div>
-
-        {/* Unified Gaming Dashboard */}
-        <section id="dashboard">
-          <GameDashboard />
-        </section>
-      </main>
-
-      <footer className="bg-gray-800 border-t border-gray-700 py-8 mt-16">
-        <div className="container mx-auto px-4">
-          <div className="text-center text-gray-400">
-            <p className="mb-2">
-              © 2024 Crypto Gaming Platform. Built with ❤️ for the blockchain gaming community.
-            </p>
-            <p className="text-sm">
-              <span className="text-yellow-400">⚠️ Testnet Only:</span> This is a demo application. 
-              No real money is involved. For educational purposes only.
-            </p>
+    <>
+      <Header page={page} />
+      <main className="wrap">
+        {failed && (
+          <div className="warning row" role="alert">
+            Local chain unavailable. Run npm run dev from the project root.
+            <button onClick={reload}>Retry</button>
           </div>
-        </div>
+        )}
+        {page !== 'lobby' && (
+          <a className="quiet back" href="#lobby">
+            <ArrowLeft />
+            Back to lobby
+          </a>
+        )}
+        <Page />
+      </main>
+      <footer className="wrap row">
+        <span>Arcadia · Local test tokens only · No cash value</span>
+        <a href="#referrals">Referrals</a>
       </footer>
-    </div>
-  );
+    </>
+  )
 }

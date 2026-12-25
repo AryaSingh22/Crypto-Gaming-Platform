@@ -4,7 +4,13 @@
   "description": "Crypto Gaming Platform with GameFi features",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "forge test",
+    "dev": "node script/local.mjs",
+    "start": "node script/local.mjs --production",
+    "chain": "node script/local.mjs --chain-only",
+    "build": "npm --prefix frontend run build",
+    "test:rpc": "node script/verify.mjs",
+    "test:browser": "node frontend/test/browser.mjs"
   },
   "keywords": ["gamefi", "blockchain", "ethereum", "gaming"],
   "author": "GameFi Platform Team",

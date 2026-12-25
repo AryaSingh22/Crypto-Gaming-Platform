@@ -8,7 +8,7 @@ contract GamePassTest is Test {
     GamePass public gamePass;
     
     address public admin = address(0x1);
-    address public treasury = address(0x2);
+    address public treasury = makeAddr("treasury");
     address public user1 = address(0x3);
     address public user2 = address(0x4);
     address public minter = address(0x5);

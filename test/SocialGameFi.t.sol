@@ -20,7 +20,7 @@ contract SocialGameFiTest is Test {
         vm.startPrank(admin);
         
         gameToken = new GameToken("Game Token", "GAME", 1_000_000e18, 0, admin, admin);
-        monitoringSystem = new MonitoringSystem();
+        monitoringSystem = new MonitoringSystem(admin);
         
         social = new SocialGameFi(
             address(gameToken),
@@ -33,9 +33,9 @@ contract SocialGameFiTest is Test {
 
     function testCreateProfile() public {
         vm.prank(user1);
-        social.createProfile("User1", "Bio", "Avatar");
+        social.createProfile("User1", "User One", "Bio", "Avatar");
         
-        (string memory username, , , ) = social.getProfile(user1);
+        (string memory username, , , , , , , , ) = social.getProfile(user1);
         assertEq(username, "User1");
     }
 }

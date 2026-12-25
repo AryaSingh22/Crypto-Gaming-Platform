@@ -245,7 +245,7 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
             requestHash
         ));
         address signer = messageHash.recover(signature);
-        require(hasRole(VALIDATOR_ROLE, signer), "Invalid validator signature");
+        require(signer == msg.sender && hasRole(VALIDATOR_ROLE, signer), "Invalid validator signature");
 
         validatorSignatures[requestHash][msg.sender] = true;
         signatureCount[requestHash]++;

@@ -6,13 +6,14 @@ import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "./GameToken.sol";
 import "./GamePass.sol";
+import "./interfaces/IMonitoringSystem.sol";
 
 /**
  * @title MonitoringSystem
  * @notice Comprehensive monitoring and alerting system for the GameFi platform
  * @dev Tracks metrics, detects anomalies, and provides security monitoring
  */
-contract MonitoringSystem is AccessControl, Pausable, ReentrancyGuard {
+contract MonitoringSystem is IMonitoringSystem, AccessControl, Pausable, ReentrancyGuard {
     /// @notice Role for monitoring operators
     bytes32 public constant MONITOR_ROLE = keccak256("MONITOR_ROLE");
     
@@ -523,6 +524,8 @@ contract MonitoringSystem is AccessControl, Pausable, ReentrancyGuard {
      * @param reason Reason for quarantine
      */
     function _quarantineAddress(address target, string memory reason) internal {
+        riskAssessments[target].target = target;
+        riskAssessments[target].lastAssessment = block.timestamp;
         riskAssessments[target].quarantined = true;
         riskAssessments[target].riskScore = 100;
         emit AddressBlacklisted(target, reason);
@@ -580,5 +583,103 @@ contract MonitoringSystem is AccessControl, Pausable, ReentrancyGuard {
             minLiquidityRatio: 20,            // 20% minimum liquidity
             enabled: true
         });
+    }
+
+    // IMonitoringSystem implementation
+    function recordEvent(string calldata eventType, uint256 eventData, address user) external override {
+        Metric memory metric = Metric({
+            metricType: MetricType.UserActivity,
+            value: eventData,
+            timestamp: block.timestamp,
+            source: msg.sender,
+            description: string(abi.encodePacked(eventType, " for user: ", _addressToString(user)))
+        });
+        metrics[MetricType.UserActivity].push(metric);
+        emit MetricRecorded(MetricType.UserActivity, eventData, msg.sender, metric.description);
+    }
+    
+    function recordSecurityEvent(string calldata eventType, uint256 eventData, address user) external override {
+        SecurityAlert memory alert = SecurityAlert({
+            severity: AlertSeverity.Warning,
+            alertType: eventType,
+            target: user,
+            timestamp: block.timestamp,
+            description: string(abi.encodePacked("Security event data: ", _uintToString(eventData))),
+            resolved: false,
+            resolver: address(0)
+        });
+        securityAlerts.push(alert);
+        emit SecurityAlertRaised(securityAlerts.length - 1, AlertSeverity.Warning, eventType, user);
+    }
+    
+    function recordGameEvent(string calldata gameType, uint256 eventData, address user) external override {
+        Metric memory metric = Metric({
+            metricType: MetricType.UserActivity,
+            value: eventData,
+            timestamp: block.timestamp,
+            source: msg.sender,
+            description: string(abi.encodePacked(gameType, " game event for user: ", _addressToString(user)))
+        });
+        metrics[MetricType.UserActivity].push(metric);
+        emit MetricRecorded(MetricType.UserActivity, eventData, msg.sender, metric.description);
+    }
+    
+    function recordTransaction(string calldata transactionType, uint256 amount, address user) external override {
+        Metric memory metric = Metric({
+            metricType: MetricType.TransactionVolume,
+            value: amount,
+            timestamp: block.timestamp,
+            source: msg.sender,
+            description: string(abi.encodePacked(transactionType, " transaction for user: ", _addressToString(user)))
+        });
+        metrics[MetricType.TransactionVolume].push(metric);
+        emit MetricRecorded(MetricType.TransactionVolume, amount, msg.sender, metric.description);
+    }
+    
+    function getUserRiskScore(address user) external view override returns (uint256) {
+        return riskAssessments[user].riskScore;
+    }
+    
+    function isHighRiskUser(address user) external view override returns (bool) {
+        return riskAssessments[user].riskScore >= 80;
+    }
+    
+    function getMonitoringStats() external view override returns (uint256, uint256, uint256) {
+        return (
+            metrics[MetricType.UserActivity].length,
+            securityAlerts.length,
+            metrics[MetricType.TransactionVolume].length
+        );
+    }
+    
+    // Internal string converters
+    function _addressToString(address _addr) internal pure returns (string memory) {
+        bytes32 value = bytes32(uint256(uint160(_addr)));
+        bytes memory alphabet = "0123456789abcdef";
+        bytes memory str = new bytes(42);
+        str[0] = "0";
+        str[1] = "x";
+        for (uint256 i = 0; i < 20; i++) {
+            str[2 + i * 2] = alphabet[uint8(value[i + 12] >> 4)];
+            str[3 + i * 2] = alphabet[uint8(value[i + 12] & 0x0f)];
+        }
+        return string(str);
+    }
+    
+    function _uintToString(uint256 _i) internal pure returns (string memory) {
+        if (_i == 0) return "0";
+        uint256 temp = _i;
+        uint256 digits;
+        while (temp != 0) {
+            digits++;
+            temp /= 10;
+        }
+        bytes memory buffer = new bytes(digits);
+        while (_i != 0) {
+            digits -= 1;
+            buffer[digits] = bytes1(uint8(48 + uint256(_i % 10)));
+            _i /= 10;
+        }
+        return string(buffer);
     }
 }

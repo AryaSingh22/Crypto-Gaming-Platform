@@ -125,7 +125,7 @@ contract LotteryTest is Test {
 
     function testBuyTickets() public {
         uint256 ticketCount = 3;
-        uint256 totalCost = TICKET_PRICE * ticketCount;
+        uint256 totalCost = TICKET_PRICE * ticketCount * 99 / 100; // Bronze
         
         vm.prank(player1);
         gameToken.approve(address(lottery), totalCost);
@@ -197,7 +197,12 @@ contract LotteryTest is Test {
         
         // Check that draw was initiated
         Lottery.LotteryRound memory round = lottery.getCurrentLottery();
-        assertTrue(round.drawn);
+        assertFalse(round.drawn);
+        assertGt(round.vrfRequestId, 0);
+        vrfCoordinator.fulfillRandomWords(round.vrfRequestId, address(lottery));
+        assertEq(lottery.currentRound(), 2);
+        (address[] memory winners,) = lottery.getRoundWinners(1);
+        assertEq(winners.length, 3);
     }
 
     function testDrawLotteryTooEarly() public {
@@ -236,15 +241,32 @@ contract LotteryTest is Test {
         vm.prank(admin);
         lottery.drawLottery();
         
-        // Mock VRF fulfillment
-        uint256[] memory randomWords = new uint256[](1);
-        randomWords[0] = 12345;
         vrfCoordinator.fulfillRandomWords(1, address(lottery));
-        
-        // Claim prize (this will fail because player1 is not a winner, but we're testing the function exists)
         vm.expectRevert(Lottery.NotWinner.selector);
+        vm.prank(player2);
+        lottery.claimPrize(1);
         vm.prank(player1);
         lottery.claimPrize(1);
+        assertEq(gameToken.balanceOf(player1), 10_000e18);
+        vm.expectRevert(Lottery.PrizeAlreadyClaimed.selector);
+        vm.prank(player1);
+        lottery.claimPrize(1);
+    }
+
+    function testClaimAllWinningTickets() public {
+        vm.startPrank(player3);
+        gameToken.approve(address(lottery), TICKET_PRICE * 5);
+        lottery.buyTickets(5);
+        vm.stopPrank();
+        assertEq(lottery.getCurrentLottery().totalTickets, 6);
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(admin);
+        lottery.drawLottery();
+        vrfCoordinator.fulfillRandomWords(1, address(lottery));
+        vm.prank(player3);
+        lottery.claimPrize(1);
+        assertEq(gameToken.balanceOf(address(lottery)), 0);
+        assertEq(gameToken.balanceOf(player3), 10_000e18);
     }
 
     function testSetTicketPrice() public {

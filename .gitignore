@@ -3,10 +3,16 @@ node_modules/
 */node_modules/
 frontend/node_modules/
 
+frontend/.next/
+frontend/next-env.d.ts
+*.tsbuildinfo
+broadcast/
+e2e-tests/dist/
+
 # Foundry build outputs
 out/
 cache/
-lib/
+/lib/
 artifacts/
 
 # Environment files

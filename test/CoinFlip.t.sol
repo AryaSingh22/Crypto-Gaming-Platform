@@ -101,7 +101,7 @@ contract CoinFlipTest is Test {
         gamePass.adminMint(player2, GamePass.Tier.Silver);
         
         // Fund PrizePool
-        gameToken.mint(address(this), 100_000e18);
+        gameToken.mint(admin, 100_000e18);
         gameToken.approve(address(prizePool), 100_000e18);
         prizePool.deposit(100_000e18);
         vm.stopPrank();
@@ -200,8 +200,9 @@ contract CoinFlipTest is Test {
 
     function testPlaceBetInsufficientVaultBalance() public {
         // Drain the vault
+        uint256 balance = prizePool.getAvailableBalance();
         vm.prank(admin);
-        prizePool.withdrawTreasury(prizePool.getAvailableBalance());
+        prizePool.withdrawTreasury(balance);
         
         uint256 betAmount = 100e18;
         
@@ -235,7 +236,7 @@ contract CoinFlipTest is Test {
         // We're not checking the exact event here as it might be complex to match
         // The important thing is that the balances are correct
         
-        vrfCoordinator.fulfillRandomWords(requestId, address(coinFlip));
+        vrfCoordinator.fulfillRandomWordsWithOverride(requestId, address(coinFlip), randomWords);
         
         // Check bet is settled
         bet = coinFlip.getBet(1);
@@ -273,7 +274,7 @@ contract CoinFlipTest is Test {
         // We're not checking the exact event here as it might be complex to match
         // The important thing is that the balances are correct
         
-        vrfCoordinator.fulfillRandomWords(requestId, address(coinFlip));
+        vrfCoordinator.fulfillRandomWordsWithOverride(requestId, address(coinFlip), randomWords);
         
         // Check bet is settled
         bet = coinFlip.getBet(1);
@@ -537,7 +538,7 @@ contract CoinFlipTest is Test {
 
     // Fuzz tests
     function testFuzzPlaceBet(uint256 betAmount) public {
-        vm.assume(betAmount >= MIN_BET && betAmount <= MAX_BET);
+        betAmount = bound(betAmount, MIN_BET, MAX_BET);
         vm.assume(betAmount * 2 <= prizePool.getAvailableBalance());
         
         vm.prank(player1);
@@ -570,7 +571,7 @@ contract CoinFlipTest is Test {
         uint256 playerBalanceBefore = gameToken.balanceOf(player1);
         uint256 treasuryBalanceBefore = gameToken.balanceOf(treasury);
         
-        vrfCoordinator.fulfillRandomWords(requestId, address(coinFlip));
+        vrfCoordinator.fulfillRandomWordsWithOverride(requestId, address(coinFlip), randomWords);
         
         bet = coinFlip.getBet(1);
         assertTrue(bet.settled);
