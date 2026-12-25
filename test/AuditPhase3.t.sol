@@ -342,4 +342,64 @@ contract P3Test is Test {
         assertEq(t.balanceOf(b), 100_500e18);
         vm.prank(b); vm.expectRevert("Release already processed"); br.releaseBridgedAsset(b, address(t), 0, false, 500e18, reqHash);
     }
+    function test_TournamentRegisterERC20OnlyNoTrappedETH() public {
+        uint256 id = tour.createTournament("n","d",TournamentSystem.GameType.Chess,10e18,4,block.timestamp+1 days,1 days,false,0);
+        tour.openRegistration(id);
+        vm.deal(a, 1 ether);
+        vm.prank(a); t.approve(address(tour), 10e18);
+        // Low-level call with ETH must revert because registerForTournament is non-payable
+        vm.prank(a);
+        (bool ok, ) = address(tour).call{value: 1 ether}(
+            abi.encodeWithSelector(tour.registerForTournament.selector, id)
+        );
+        assertFalse(ok, "ETH value must be rejected");
+        assertEq(address(tour).balance, 0, "no ETH trapped in TournamentSystem");
+        // Standard ERC20 registration succeeds
+        vm.prank(a); tour.registerForTournament(id);
+        assertEq(tour.getTournamentParticipants(id).length, 1);
+        assertEq(t.balanceOf(address(tour)), 10e18);
+    }
+    function test_Phase3PauseControlsGuardedAndAllowRecovery() public {
+        // SocialGameFi: non-admin rejected, admin pause blocks mutating flows while leaving claim callable
+        vm.prank(a); vm.expectRevert(); soc.pause();
+        soc.pause();
+        vm.prank(a); vm.expectRevert("Pausable: paused"); soc.createProfile("alice","","","");
+        vm.prank(a); vm.expectRevert(); soc.unpause();
+        soc.unpause();
+        vm.prank(a); soc.createProfile("alice","","","");
+        uint256 poolId = _pool(a, 10e18, 10, true);
+        vm.prank(b); soc.contributeToPool(poolId, 10e18);
+        soc.pause();
+        vm.prank(b); soc.claimPoolCompletionReward(poolId);
+        (,,, uint256 rep,,,,,) = soc.getProfile(b);
+        assertEq(rep, 70);
+        soc.unpause();
+
+        // TournamentSystem: non-admin rejected, admin pause blocks registration/creation while leaving cancel/refund callable
+        uint256 tId = tour.createTournament("n","d",TournamentSystem.GameType.Chess,10e18,4,block.timestamp+1 days,1 days,false,0);
+        tour.openRegistration(tId);
+        vm.startPrank(a); t.approve(address(tour), 10e18); tour.registerForTournament(tId); vm.stopPrank();
+        vm.prank(a); vm.expectRevert("Not tournament admin"); tour.pause();
+        tour.pause();
+        vm.prank(b); vm.expectRevert("Pausable: paused"); tour.registerForTournament(tId);
+        vm.prank(a); vm.expectRevert("Not tournament admin"); tour.unpause();
+        tour.cancelTournament(tId);
+        uint256 aBefore = t.balanceOf(a);
+        vm.prank(a); tour.claimRefund(tId);
+        assertEq(t.balanceOf(a) - aBefore, 10e18);
+        tour.unpause();
+
+        // AIAnalyticsEngine: non-admin rejected, admin pause blocks telemetry while leaving investigation active
+        vm.prank(a); vm.expectRevert(); ai.pause();
+        ai.pause();
+        vm.expectRevert("Pausable: paused"); ai.recordUserAction(a, AIAnalyticsEngine.ActionType.GamePlay, 0, "");
+        vm.expectRevert("Pausable: paused"); ai.recordGameOutcome(a, true);
+        vm.expectRevert("Pausable: paused"); ai.recordSessionDuration(a, 60);
+        vm.expectRevert("Pausable: paused"); ai.generatePersonalizedInsights(a);
+        ai.blacklistUser(b);
+        assertTrue(ai.isBlacklisted(b));
+        vm.prank(a); vm.expectRevert(); ai.unpause();
+        ai.unpause();
+        ai.recordUserAction(a, AIAnalyticsEngine.ActionType.GamePlay, 0, "");
+    }
 }

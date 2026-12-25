@@ -210,7 +210,6 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
      */
     function registerForTournament(uint256 tournamentId) 
         external 
-        payable 
         nonReentrant 
         whenNotPaused 
         tournamentExists(tournamentId) 
@@ -538,6 +537,20 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
             guild.memberLimit += 5; // Increase member limit
             emit GuildLevelUp(guildId, newLevel);
         }
+    }
+
+    /**
+     * @dev Pause non-recovery tournament and guild actions
+     */
+    function pause() external onlyTournamentAdmin {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause tournament and guild actions
+     */
+    function unpause() external onlyTournamentAdmin {
+        _unpause();
     }
 
     // View functions

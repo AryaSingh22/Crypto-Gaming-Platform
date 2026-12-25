@@ -221,7 +221,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         ActionType actionType,
         uint256 /*value*/,
         bytes memory /*metadata*/
-    ) external onlyAIOperator {
+    ) external onlyAIOperator whenNotPaused {
         require(!isBlacklisted[user], "User is blacklisted");
         
         UserBehaviorPattern storage behavior = userBehaviors[user];
@@ -251,7 +251,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Record a game outcome to populate real win-rate metrics
      */
-    function recordGameOutcome(address user, bool won) external onlyAIOperator {
+    function recordGameOutcome(address user, bool won) external onlyAIOperator whenNotPaused {
         require(!isBlacklisted[user], "User is blacklisted");
         userGamesPlayed[user]++;
         if (won) {
@@ -263,7 +263,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Record a session duration (in seconds) using a running average
      */
-    function recordSessionDuration(address user, uint256 durationSeconds) external onlyAIOperator {
+    function recordSessionDuration(address user, uint256 durationSeconds) external onlyAIOperator whenNotPaused {
         require(!isBlacklisted[user], "User is blacklisted");
         uint256 count = userSessionCount[user];
         UserBehaviorPattern storage behavior = userBehaviors[user];
@@ -522,7 +522,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Generate personalized insights for user
      */
-    function generatePersonalizedInsights(address user) external onlyAIOperator returns (uint256) {
+    function generatePersonalizedInsights(address user) external onlyAIOperator whenNotPaused returns (uint256) {
         UserBehaviorPattern storage behavior = userBehaviors[user];
         require(behavior.totalActions > 0, "No behavior data");
         
@@ -673,6 +673,20 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      */
     function blacklistUser(address user) external onlyFraudInvestigator {
         isBlacklisted[user] = true;
+    }
+
+    /**
+     * @dev Pause telemetry ingestion and insight generation; investigation remains active
+     */
+    function pause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause telemetry ingestion and insight generation
+     */
+    function unpause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+        _unpause();
     }
 
     // View functions

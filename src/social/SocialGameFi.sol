@@ -734,6 +734,20 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         poolCreationFee = newFee;
     }
 
+    /**
+     * @dev Pause social profile, pool creation, contribution, and messaging actions
+     */
+    function pause() external onlyRole(SOCIAL_ADMIN_ROLE) {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause social actions
+     */
+    function unpause() external onlyRole(SOCIAL_ADMIN_ROLE) {
+        _unpause();
+    }
+
     // Required overrides
     function _beforeTokenTransfer(address from, address to, uint256 tokenId, uint256 batchSize)
         internal
