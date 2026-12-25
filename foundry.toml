@@ -4,7 +4,10 @@ out = "out"
 libs = ["lib"]
 test = "test"
 cache_path = "cache"
-fs_permissions = [{ access = "read-write", path = "./" }]
+fs_permissions = [
+    { access = "read-write", path = "deployments" },
+    { access = "read-write", path = "frontend/src/config/addresses.json" }
+]
 
 # Solidity compiler settings - optimized for contract size
 solc_version = "0.8.19"
@@ -34,5 +37,5 @@ localhost = "http://localhost:8545"
 
 # Etherscan API keys for verification
 [etherscan]
-polygon_amoy = { key = "dummy", url = "https://api-amoy.polygonscan.com/api" }
-arbitrum_sepolia = { key = "dummy", url = "https://api-sepolia.arbiscan.io/api" }
+polygon_amoy = { key = "${POLYGONSCAN_API_KEY}", url = "https://api-amoy.polygonscan.com/api" }
+arbitrum_sepolia = { key = "${ARBISCAN_API_KEY}", url = "https://api-sepolia.arbiscan.io/api" }
