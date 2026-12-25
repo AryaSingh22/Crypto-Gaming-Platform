@@ -6,8 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/interfaces/VRFCoordinatorV2Interface.sol";
-import "@chainlink/contracts/src/v0.8/VRFConsumerBaseV2.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
 import "./GamePass.sol";
 
 /**
@@ -15,7 +15,7 @@ import "./GamePass.sol";
  * @notice Peer-to-peer betting system where users can create and accept bets
  * @dev Uses escrow system and VRF for fair outcomes in skill-agnostic bets
  */
-contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard {
+contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Role for betting administration
@@ -24,11 +24,8 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
     /// @notice Role for pausing the contract
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
-    /// @notice VRF Coordinator interface
-    VRFCoordinatorV2Interface private immutable vrfCoordinator;
-
     /// @notice VRF subscription ID
-    uint64 private immutable subscriptionId;
+    uint256 public immutable subscriptionId;
 
     /// @notice VRF key hash (gas lane)
     bytes32 private immutable keyHash;
@@ -152,7 +149,6 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
     error NotTrustedProvider();
     error TooManyActiveBets();
     error InsufficientFunds();
-    error ZeroAddress();
 
     /**
      * @notice Constructor
@@ -168,7 +164,7 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
      */
     constructor(
         address vrfCoordinatorAddress,
-        uint64 subscriptionId_,
+        uint256 subscriptionId_,
         bytes32 keyHash_,
         address gameTokenAddress,
         address gamePassAddress,
@@ -176,7 +172,7 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
         uint256 minBetAmount_,
         uint256 maxBetAmount_,
         address admin
-    ) VRFConsumerBaseV2(vrfCoordinatorAddress) {
+    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
         if (
             vrfCoordinatorAddress == address(0) ||
             gameTokenAddress == address(0) ||
@@ -185,7 +181,6 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
             admin == address(0)
         ) revert ZeroAddress();
 
-        vrfCoordinator = VRFCoordinatorV2Interface(vrfCoordinatorAddress);
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
         gameToken = IERC20(gameTokenAddress);
@@ -202,6 +197,12 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(BETTING_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, admin);
+
+        // VRFConsumerBaseV2Plus initializes ConfirmedOwner with msg.sender;
+        // propose admin immediately so the deployer does not retain coordinator-swap control.
+        if (admin != msg.sender) {
+            transferOwnership(admin);
+        }
 
         // Start bet IDs at 1
         nextBetId = 1;
@@ -507,12 +508,17 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
      * @param betId Bet ID
      */
     function _requestVRFForBet(uint256 betId) internal {
-        uint256 requestId = vrfCoordinator.requestRandomWords(
-            keyHash,
-            subscriptionId,
-            REQUEST_CONFIRMATIONS,
-            CALLBACK_GAS_LIMIT,
-            NUM_WORDS
+        uint256 requestId = s_vrfCoordinator.requestRandomWords(
+            VRFV2PlusClient.RandomWordsRequest({
+                keyHash: keyHash,
+                subId: subscriptionId,
+                requestConfirmations: REQUEST_CONFIRMATIONS,
+                callbackGasLimit: CALLBACK_GAS_LIMIT,
+                numWords: NUM_WORDS,
+                extraArgs: VRFV2PlusClient._argsToBytes(
+                    VRFV2PlusClient.ExtraArgsV1({nativePayment: false})
+                )
+            })
         );
 
         bets[betId].vrfRequestId = requestId;
@@ -525,7 +531,7 @@ contract PvPBetting is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGua
      * @param requestId VRF request ID
      * @param randomWords Random words
      */
-    function fulfillRandomWords(uint256 requestId, uint256[] memory randomWords) internal override {
+    function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
         uint256 betId = vrfRequestToBet[requestId];
         Bet storage bet = bets[betId];
         

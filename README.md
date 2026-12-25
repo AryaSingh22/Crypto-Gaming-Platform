@@ -28,7 +28,7 @@ For a production-mode **local preview**, use `npm run build` and then `npm start
 5. Stake GAME in a flexible position to try claiming and withdrawing. Fixed periods lock principal. Rewards use the multiplier at deposit and depend on the funded reserve. The rates in the interface are annualized test rates.
 6. Buy lottery tickets with or without a pass. A local operator draws every seven chain days. Check past draws to claim all winnings for a round. The referral link in the footer lets players register before purchasing tickets.
 
-The initial jackpot, two marketplace listings and open duel come from transactions by a separate demonstration account. A fresh round after the first draw starts empty. The operator uses local random bytes and the Chainlink VRF V2 mock. It mines a block about every ten seconds when idle. Keep the launcher running for settlement. A pending coin flip can be refunded after 200 blocks.
+The initial jackpot, two marketplace listings and open duel come from transactions by a separate demonstration account. A fresh round after the first draw starts empty. The operator uses local random bytes and the Chainlink VRF V2.5 mock. It mines a block about every ten seconds when idle. Keep the launcher running for settlement. A pending coin flip can be refunded after 200 blocks.
 
 ## Verification
 

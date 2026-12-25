@@ -3,17 +3,17 @@ pragma solidity ^0.8.19;
 import "forge-std/Test.sol";
 import "../src/GameToken.sol"; import "../src/GamePass.sol"; import "../src/PrizePool.sol";
 import "../src/CoinFlip.sol"; import "../src/PvPBetting.sol"; import "../src/NFTMarketplace.sol"; import "../src/Lottery.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract NoReceiver { // plain contract wallet without onERC721Received
     function bid(GameToken t, NFTMarketplace m, uint256 id, uint256 a) external { t.approve(address(m), a); m.placeBid(id, a); }
 }
 contract CoreTest is Test {
-    VRFCoordinatorV2Mock vrf; GameToken t; GamePass p; PrizePool pool; CoinFlip flip; PvPBetting pvp; NFTMarketplace m; Lottery lot;
+    VRFCoordinatorV2_5Mock vrf; GameToken t; GamePass p; PrizePool pool; CoinFlip flip; PvPBetting pvp; NFTMarketplace m; Lottery lot;
     address a = address(0xA11CE); address b = address(0xB0B); address tre = address(0x7EA);
-    event RandomWordsFulfilled(uint256 indexed requestId, uint256 outputSeed, uint96 payment, bool success);
+    event RandomWordsFulfilled(uint256 indexed requestId, uint256 outputSeed, uint256 indexed subId, uint96 payment, bool nativePayment, bool success, bool onlyPremium);
     function setUp() public {
-        vrf = new VRFCoordinatorV2Mock(0.1 ether, 1e9); uint64 sub = vrf.createSubscription(); vrf.fundSubscription(sub, 1000 ether);
+        vrf = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18); uint256 sub = vrf.createSubscription(); vrf.fundSubscription(sub, 1000 ether);
         t = new GameToken("G","G",1_000_000e18,10_000_000e18,address(this),address(this));
         p = new GamePass("P","P","u",tre,address(this));
         pool = new PrizePool(address(t),tre,200,address(this));
@@ -40,7 +40,7 @@ contract CoreTest is Test {
         _ful(r2,address(flip),1); // loss
         assertFalse(_settled(1),"win did not settle"); assertTrue(_settled(2),"loss settled");
         pool.unpause();
-        vm.expectRevert("nonexistent request"); _ful(r1,address(flip),2); // oracle never retries
+        vm.expectRevert(VRFCoordinatorV2_5Mock.InvalidRequest.selector); _ful(r1,address(flip),2); // oracle never retries
         uint256 bal=t.balanceOf(a); vm.roll(block.number+200); vm.prank(a); flip.cancelUnfulfilled(1);
         assertEq(t.balanceOf(a)-bal,100e18,"winner only gets stake back, not 196");
     }

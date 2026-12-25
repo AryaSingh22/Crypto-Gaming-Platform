@@ -28,7 +28,7 @@ contract Deploy is Script {
         uint256 maxBet;
         address vrfCoordinator;
         bytes32 keyHash;
-        uint64 subscriptionId;
+        uint256 subscriptionId;
         address treasury;
         address admin;
     }
@@ -65,6 +65,9 @@ contract Deploy is Script {
         
         // Log deployment results
         logDeployment(contracts);
+        if (config.admin != vm.addr(deployerPrivateKey)) {
+            console.log("IMPORTANT: Admin must call acceptOwnership() on CoinFlip to finalize VRF coordinator ownership transfer.");
+        }
         
         // Save deployment addresses
         saveDeploymentAddresses(contracts);
@@ -85,7 +88,7 @@ contract Deploy is Script {
                 maxBet: 1000e18,
                 vrfCoordinator: vm.envAddress("POLYGON_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("POLYGON_KEY_HASH"),
-                subscriptionId: uint64(vm.envUint("POLYGON_SUBSCRIPTION_ID")),
+                subscriptionId: vm.envUint("POLYGON_SUBSCRIPTION_ID"),
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
                 admin: vm.envAddress("ADMIN_ADDRESS")
             });
@@ -103,7 +106,7 @@ contract Deploy is Script {
                 maxBet: 1000e18,
                 vrfCoordinator: vm.envAddress("ARBITRUM_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("ARBITRUM_KEY_HASH"),
-                subscriptionId: uint64(vm.envUint("ARBITRUM_SUBSCRIPTION_ID")),
+                subscriptionId: vm.envUint("ARBITRUM_SUBSCRIPTION_ID"),
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
                 admin: vm.envAddress("ADMIN_ADDRESS")
             });
@@ -250,10 +253,10 @@ contract DeployLocal is Script {
         
         vm.startBroadcast(deployerPrivateKey);
         
-        // Deploy VRF Mock first
-        console.log("Deploying VRF Mock...");
-        VRFCoordinatorV2Mock vrfMock = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
-        uint64 subscriptionId = vrfMock.createSubscription();
+        // Use VRF v2.5 mock created in Step 1 (script/DeployLocalVRF.s.sol) so subId matches on-chain state
+        address vrfCoordinatorAddress = vm.envAddress("LOCAL_VRF_COORDINATOR");
+        uint256 subscriptionId = vm.envUint("LOCAL_VRF_SUBSCRIPTION_ID");
+        VRFCoordinatorV2_5Mock vrfMock = VRFCoordinatorV2_5Mock(vrfCoordinatorAddress);
         vrfMock.fundSubscription(subscriptionId, 10 ether);
         
         // Deploy GameToken
@@ -287,7 +290,7 @@ contract DeployLocal is Script {
         CoinFlip coinFlip = new CoinFlip(
             address(vrfMock),
             subscriptionId,
-            0x474e34a077df58807dbe9c96d3c009b23b3c6d0cce433e59bbf5b34f823bc56c, // dummy key hash
+            0x816bedba8a50b294e5cbd47842baf240c2385f2eaf719edbd4f250a137a8c899, // Polygon Amoy v2.5 key hash
             address(prizePool),
             address(gameToken),
             address(gamePass),
@@ -320,4 +323,4 @@ contract DeployLocal is Script {
 }
 
 // Helper import for VRF Mock in local deployment
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";

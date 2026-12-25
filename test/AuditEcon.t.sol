@@ -3,13 +3,13 @@ pragma solidity ^0.8.19;
 import "forge-std/Test.sol";
 import "../src/GameToken.sol"; import "../src/GamePass.sol"; import "../src/PrizePool.sol"; import "../src/StakingPool.sol";
 import "../src/Lottery.sol"; import "../src/ReferralSystem.sol"; import "../src/PassUpgrade.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 contract EconTest is Test {
-    VRFCoordinatorV2Mock vrf; GameToken t; GamePass p; PrizePool pool; StakingPool s; Lottery lot; ReferralSystem ref; PassUpgrade up;
+    VRFCoordinatorV2_5Mock vrf; GameToken t; GamePass p; PrizePool pool; StakingPool s; Lottery lot; ReferralSystem ref; PassUpgrade up;
     address a = address(0xA11CE); address b = address(0xB0B); address c = address(0xCAFE);
     function setUp() public {
         vm.warp(1_700_000_000);
-        vrf = new VRFCoordinatorV2Mock(0.1 ether, 1e9); uint64 sub = vrf.createSubscription(); vrf.fundSubscription(sub, 1000 ether);
+        vrf = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18); uint256 sub = vrf.createSubscription(); vrf.fundSubscription(sub, 1000 ether);
         t = new GameToken("G","G",1_000_000e18,10_000_000e18,address(this),address(this));
         p = new GamePass("P","P","u",address(0x7EA),address(this));
         pool = new PrizePool(address(t),address(this),200,address(this));

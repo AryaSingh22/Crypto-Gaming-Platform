@@ -2,6 +2,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { deployLocalVRF } from './local-vrf.mjs'
 const url = 'http://127.0.0.1:8546'
 async function rpc(method, params = []) {
   const res = await fetch(url, {
@@ -13,11 +14,11 @@ async function rpc(method, params = []) {
   if (error) throw Error(error.message)
   return result
 }
-function run(command, args) {
+function run(command, args, extraEnv = {}) {
   const r = spawnSync(command, args, {
     stdio: 'inherit',
     windowsHide: true,
-    env: { ...process.env, NODE_PATH: resolve('frontend/node_modules') },
+    env: { ...process.env, NODE_PATH: resolve('frontend/node_modules'), ...extraEnv },
   })
   if (r.error) throw r.error
   return r.status === 0
@@ -34,15 +35,23 @@ try {
   for (let n = 0; n < 50 && !(await rpc('web3_clientVersion').catch(() => null)); n++) await delay(100)
   if (node.exitCode !== null || (await rpc('eth_chainId')) !== '0x7a69')
     throw Error('Test chain startup failed.')
+  const { coordinator, subscriptionId } = await deployLocalVRF(url)
   if (
-    !run('forge', [
-      'script',
-      'script/DeployAllLocal.s.sol:DeployAllLocal',
-      '--rpc-url',
-      url,
-      '--broadcast',
-      '--non-interactive',
-    ])
+    !run(
+      'forge',
+      [
+        'script',
+        'script/DeployAllLocal.s.sol:DeployAllLocal',
+        '--rpc-url',
+        url,
+        '--broadcast',
+        '--non-interactive',
+      ],
+      {
+        LOCAL_VRF_COORDINATOR: coordinator,
+        LOCAL_VRF_SUBSCRIPTION_ID: subscriptionId,
+      },
+    )
   )
     throw Error('Deployment failed.')
   for (const test of ['sanity', 'tier1', 'tier2']) {

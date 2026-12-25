@@ -6,8 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/interfaces/VRFCoordinatorV2Interface.sol";
-import "@chainlink/contracts/src/v0.8/VRFConsumerBaseV2.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
 import "./interfaces/ICoinFlip.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
@@ -17,7 +17,7 @@ import "./GamePass.sol";
  * @notice Provably fair coin flip game using Chainlink VRF
  * @dev Players bet on heads or tails, outcomes determined by VRF randomness
  */
-contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard {
+contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Role for pausing the contract
@@ -26,11 +26,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     /// @notice Role for updating game parameters
     bytes32 public constant GAME_ADMIN_ROLE = keccak256("GAME_ADMIN_ROLE");
 
-    /// @notice VRF Coordinator interface
-    VRFCoordinatorV2Interface private immutable vrfCoordinator;
-
     /// @notice VRF subscription ID
-    uint64 private immutable subscriptionId;
+    uint256 public immutable subscriptionId;
 
     /// @notice VRF key hash (gas lane)
     bytes32 private immutable keyHash;
@@ -92,7 +89,6 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     event VRFRequestFailed(uint256 indexed requestId, uint256 indexed betId);
 
     /// @notice Custom errors
-    error ZeroAddress();
     error ZeroAmount();
     error InvalidBetAmount();
     error InsufficientVaultBalance();
@@ -124,7 +120,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
      */
     constructor(
         address vrfCoordinatorAddress,
-        uint64 subscriptionId_,
+        uint256 subscriptionId_,
         bytes32 keyHash_,
         address prizePoolAddress,
         address gameTokenAddress,
@@ -132,7 +128,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         uint256 minBetAmount,
         uint256 maxBetAmount,
         address admin
-    ) VRFConsumerBaseV2(vrfCoordinatorAddress) {
+    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
         if (
             vrfCoordinatorAddress == address(0) ||
             prizePoolAddress == address(0) ||
@@ -145,7 +141,6 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
             revert InvalidBetAmount();
         }
 
-        vrfCoordinator = VRFCoordinatorV2Interface(vrfCoordinatorAddress);
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
         prizePool = IPrizePool(prizePoolAddress);
@@ -158,6 +153,12 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, admin);
         _grantRole(GAME_ADMIN_ROLE, admin);
+
+        // VRFConsumerBaseV2Plus initializes ConfirmedOwner with msg.sender;
+        // propose admin immediately so the deployer does not retain coordinator-swap control.
+        if (admin != msg.sender) {
+            transferOwnership(admin);
+        }
 
         // Start bet IDs at 1
         nextBetId = 1;
@@ -184,12 +185,17 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         gameToken.safeTransferFrom(msg.sender, address(this), amount);
 
         // Request randomness from VRF
-        uint256 requestId = vrfCoordinator.requestRandomWords(
-            keyHash,
-            subscriptionId,
-            REQUEST_CONFIRMATIONS,
-            CALLBACK_GAS_LIMIT,
-            NUM_WORDS
+        uint256 requestId = s_vrfCoordinator.requestRandomWords(
+            VRFV2PlusClient.RandomWordsRequest({
+                keyHash: keyHash,
+                subId: subscriptionId,
+                requestConfirmations: REQUEST_CONFIRMATIONS,
+                callbackGasLimit: CALLBACK_GAS_LIMIT,
+                numWords: NUM_WORDS,
+                extraArgs: VRFV2PlusClient._argsToBytes(
+                    VRFV2PlusClient.ExtraArgsV1({nativePayment: false})
+                )
+            })
         );
 
         // Store bet data
@@ -220,7 +226,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
      * @param requestId VRF request ID
      * @param randomWords Array of random words
      */
-    function fulfillRandomWords(uint256 requestId, uint256[] memory randomWords) internal override {
+    function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
         uint256 betId = requestIdToBetId[requestId];
         if (betId == 0) return; // Invalid request ID
 

@@ -60,7 +60,7 @@ export interface Deployment {
   chainId: number;
   network: string;
   contracts: {
-    VRFCoordinatorV2Mock: Address;
+    VRFCoordinatorV2_5Mock: Address;
     GameToken: Address;
     GamePass: Address;
     PrizePool: Address;
@@ -92,8 +92,8 @@ export function getContracts(wallet?: WalletClient) {
 
   return {
     vrfCoordinator: getContract({
-      address: deployment.contracts.VRFCoordinatorV2Mock,
-      abi: loadAbi('VRFCoordinatorV2Mock'),
+      address: deployment.contracts.VRFCoordinatorV2_5Mock,
+      abi: loadAbi('VRFCoordinatorV2_5Mock'),
       client: { public: publicClient, wallet: client }
     }) as any,
     gameToken: getContract({

@@ -22,10 +22,10 @@ import "../src/tokenomics/AdvancedTokenomics.sol";
 import "../src/tournaments/TournamentSystem.sol";
 import "../src/bridge/CrossChainBridge.sol";
 import "../src/governance/GameFiDAO.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract DeployAllLocal is Script {
-    VRFCoordinatorV2Mock private vrfMock;
+    VRFCoordinatorV2_5Mock private vrfMock;
     MonitoringSystem private monitoring;
     GameToken private gameToken;
     GamePass private gamePass;
@@ -54,11 +54,12 @@ contract DeployAllLocal is Script {
 
         vm.startBroadcast(deployerPrivateKey);
 
-        // 1. VRF Mock
-        vrfMock = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
-        uint64 subscriptionId = vrfMock.createSubscription();
+        // 1. VRF Mock (created in Step 1 via script/DeployLocalVRF.s.sol so subId matches on-chain state)
+        address vrfCoordinatorAddress = vm.envAddress("LOCAL_VRF_COORDINATOR");
+        uint256 subscriptionId = vm.envUint("LOCAL_VRF_SUBSCRIPTION_ID");
+        vrfMock = VRFCoordinatorV2_5Mock(vrfCoordinatorAddress);
         vrfMock.fundSubscription(subscriptionId, 100 ether);
-        bytes32 dummyKeyHash = 0x474e34a077df58807dbe9c96d3c009b23b3c6d0cce433e59bbf5b34f823bc56c;
+        bytes32 keyHash = 0x816bedba8a50b294e5cbd47842baf240c2385f2eaf719edbd4f250a137a8c899;
 
         // 2. Monitoring System
         monitoring = new MonitoringSystem(deployer);
@@ -69,9 +70,9 @@ contract DeployAllLocal is Script {
         prizePool = new PrizePool(address(gameToken), deployer, 200, deployer);
 
         // 4. VRF Powered Games
-        coinFlip = new CoinFlip(address(vrfMock), subscriptionId, dummyKeyHash, address(prizePool), address(gameToken), address(gamePass), 10e18, 1000e18, deployer);
-        lottery = new Lottery(address(vrfMock), subscriptionId, dummyKeyHash, address(gameToken), address(prizePool), address(gamePass), deployer, 50e18, deployer);
-        pvpBetting = new PvPBetting(address(vrfMock), subscriptionId, dummyKeyHash, address(gameToken), address(gamePass), deployer, 10e18, 1000e18, deployer);
+        coinFlip = new CoinFlip(address(vrfMock), subscriptionId, keyHash, address(prizePool), address(gameToken), address(gamePass), 10e18, 1000e18, deployer);
+        lottery = new Lottery(address(vrfMock), subscriptionId, keyHash, address(gameToken), address(prizePool), address(gamePass), deployer, 50e18, deployer);
+        pvpBetting = new PvPBetting(address(vrfMock), subscriptionId, keyHash, address(gameToken), address(gamePass), deployer, 10e18, 1000e18, deployer);
 
         // Add VRF consumers
         vrfMock.addConsumer(subscriptionId, address(coinFlip));
@@ -144,7 +145,7 @@ contract DeployAllLocal is Script {
 
         console.log("=== Deployment Finished. Writing addresses to JSON. ===");
 
-        vm.serializeAddress("addresses", "VRFCoordinatorV2Mock", address(vrfMock));
+        vm.serializeAddress("addresses", "VRFCoordinatorV2_5Mock", address(vrfMock));
         vm.serializeAddress("addresses", "MonitoringSystem", address(monitoring));
         vm.serializeAddress("addresses", "GameToken", address(gameToken));
         vm.serializeAddress("addresses", "GamePass", address(gamePass));

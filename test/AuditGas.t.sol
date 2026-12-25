@@ -3,7 +3,7 @@ pragma solidity ^0.8.19;
 import "./AuditCore.t.sol";
 contract GasTest is CoreTest {
     function _run(uint256 id, address c, uint256 w, string memory label) internal {
-        vm.recordLogs(); _ful(id,c,w); uint64 g=vm.lastCallGas().gasTotalUsed; Vm.Log[] memory l=vm.getRecordedLogs(); (,,bool ok)=abi.decode(l[l.length-1].data,(uint256,uint96,bool));
+        vm.recordLogs(); _ful(id,c,w); uint64 g=vm.lastCallGas().gasTotalUsed; Vm.Log[] memory l=vm.getRecordedLogs(); (,,,bool ok,)=abi.decode(l[l.length-1].data,(uint256,uint96,bool,bool,bool));
         emit log_named_uint(string.concat(label, ok?" OK, whole tx gas":" CALLBACK FAILED, whole tx gas"),g);
     }
     function test_Gas_CoinFlip() public {

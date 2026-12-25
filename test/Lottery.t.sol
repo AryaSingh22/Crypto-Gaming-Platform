@@ -6,14 +6,14 @@ import "../src/Lottery.sol";
 import "../src/GameToken.sol";
 import "../src/GamePass.sol";
 import "../src/PrizePool.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract LotteryTest is Test {
     Lottery public lottery;
     GameToken public gameToken;
     GamePass public gamePass;
     PrizePool public prizePool;
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = address(0x2);
@@ -21,7 +21,7 @@ contract LotteryTest is Test {
     address public player2 = address(0x4);
     address public player3 = address(0x5);
     
-    uint64 public constant SUBSCRIPTION_ID = 1;
+    uint256 public subscriptionId;
     bytes32 public constant KEY_HASH = 0x474e34a077df58807dbe9c96d3c009b23b3c6d0cce433e59bbf5b34f823bc56c;
     uint256 public constant TICKET_PRICE = 100e18;
     uint256 public constant ROUND_DURATION = 7 days;
@@ -30,9 +30,9 @@ contract LotteryTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
-        vrfCoordinator.createSubscription();
-        vrfCoordinator.fundSubscription(SUBSCRIPTION_ID, 10 ether);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
+        subscriptionId = vrfCoordinator.createSubscription();
+        vrfCoordinator.fundSubscription(subscriptionId, 10 ether);
         
         // Deploy GameToken
         gameToken = new GameToken(
@@ -64,7 +64,7 @@ contract LotteryTest is Test {
         // Deploy Lottery
         lottery = new Lottery(
             address(vrfCoordinator),
-            SUBSCRIPTION_ID,
+            subscriptionId,
             KEY_HASH,
             address(gameToken),
             address(prizePool),
@@ -73,9 +73,11 @@ contract LotteryTest is Test {
             TICKET_PRICE,
             admin
         );
+        vm.prank(admin);
+        lottery.acceptOwnership();
         
         // Add Lottery as VRF consumer
-        vrfCoordinator.addConsumer(SUBSCRIPTION_ID, address(lottery));
+        vrfCoordinator.addConsumer(subscriptionId, address(lottery));
         
         // Authorize Lottery in PrizePool
         vm.prank(admin);

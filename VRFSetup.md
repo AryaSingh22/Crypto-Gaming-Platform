@@ -1,6 +1,6 @@
-# Chainlink VRF Setup Guide
+# Chainlink VRF v2.5 Setup Guide
 
-This guide explains how to set up Chainlink VRF for the GameFi platform.
+This guide explains how to set up Chainlink VRF v2.5 for the GameFi platform.
 
 ## Prerequisites
 
@@ -12,14 +12,14 @@ This guide explains how to set up Chainlink VRF for the GameFi platform.
 
 ### Polygon Amoy Testnet
 
-- **VRF Coordinator:** `0x343300b5d84D444B2ADc9116FEF1bED02BE49Cf2`
-- **Key Hash (500 gwei):** `0x6b906fb3f8c8cf9d12b5f3b2e0c49071c00aa7e8fa24efe32c4baed8e7f9b36e`
+- **VRF v2.5 Coordinator:** `0x343300b5d84D444B2ADc9116FEF1bED02BE49Cf2`
+- **Key Hash (500 gwei):** `0x816bedba8a50b294e5cbd47842baf240c2385f2eaf719edbd4f250a137a8c899`
 - **LINK Token:** `0x0Fd9e8d3aF1aaee056EB9e802c3A762a667b1904`
 - **LINK Faucet:** https://faucets.chain.link/polygon-amoy
 
 ### Arbitrum Sepolia Testnet
 
-- **VRF Coordinator:** `0x5CE8D5A2BC84beb22a398CCA51996F7930313D61`
+- **VRF v2.5 Coordinator:** `0x5CE8D5A2BC84beb22a398CCA51996F7930313D61`
 - **Key Hash (150 gwei):** `0x1770bdc7eec7771f7ba4ffd640f34260d7f095b79c92d34a5b2551d6f6cfd2be`
 - **LINK Token:** `0xb1D4538B4571d411F07960EF2838Ce337FE1E80E`
 - **LINK Faucet:** https://faucets.chain.link/arbitrum-sepolia
@@ -47,7 +47,7 @@ Visit [Chainlink VRF UI](https://vrf.chain.link/) and:
 2. Switch to the correct testnet
 3. Click "Create Subscription"
 4. Fund the subscription with LINK tokens (minimum 2 LINK recommended)
-5. Note down the Subscription ID
+5. Note down the full `uint256` Subscription ID (do not truncate to `uint64`)
 
 ### 3. Configure Environment Variables
 
@@ -60,13 +60,13 @@ cp .env.example .env
 # Edit the .env file with your values
 # For Polygon Amoy:
 POLYGON_VRF_COORDINATOR=0x343300b5d84D444B2ADc9116FEF1bED02BE49Cf2
-POLYGON_KEY_HASH=0x6b906fb3f8c8cf9d12b5f3b2e0c49071c00aa7e8fa24efe32c4baed8e7f9b36e
-POLYGON_SUBSCRIPTION_ID=your_subscription_id_here
+POLYGON_KEY_HASH=0x816bedba8a50b294e5cbd47842baf240c2385f2eaf719edbd4f250a137a8c899
+POLYGON_SUBSCRIPTION_ID=your_uint256_subscription_id_here
 
 # For Arbitrum Sepolia:
 ARBITRUM_VRF_COORDINATOR=0x5CE8D5A2BC84beb22a398CCA51996F7930313D61
 ARBITRUM_KEY_HASH=0x1770bdc7eec7771f7ba4ffd640f34260d7f095b79c92d34a5b2551d6f6cfd2be
-ARBITRUM_SUBSCRIPTION_ID=your_subscription_id_here
+ARBITRUM_SUBSCRIPTION_ID=your_uint256_subscription_id_here
 
 # Other required variables
 PRIVATE_KEY=your_private_key_without_0x_prefix
@@ -84,15 +84,23 @@ forge script script/Deploy.s.sol:Deploy --rpc-url $POLYGON_AMOY_RPC --broadcast 
 forge script script/Deploy.s.sol:Deploy --rpc-url $ARBITRUM_SEPOLIA_RPC --broadcast --verify
 ```
 
-### 5. Add Contract as VRF Consumer
+### 5. Add Contracts as VRF Consumers and Finalize Ownership
 
-After deployment, you need to add the CoinFlip contract as a consumer to your VRF subscription:
+After deployment:
 
 1. Go back to [Chainlink VRF UI](https://vrf.chain.link/)
 2. Find your subscription
 3. Click "Add Consumer"
-4. Enter the deployed CoinFlip contract address
-5. Confirm the transaction
+4. Add the deployed **CoinFlip**, **Lottery**, and **PvPBetting** contract addresses
+5. Confirm each transaction
+6. If `ADMIN_ADDRESS` differs from the deployer wallet, call `acceptOwnership()` from `ADMIN_ADDRESS` on each deployed VRF consumer (`CoinFlip`, `Lottery`, `PvPBetting`) so the deployer no longer holds `ConfirmedOwner` / `setCoordinator` privileges
+
+### Local Development Setup
+
+`VRFCoordinatorV2_5Mock.createSubscription()` derives its `uint256` subscription ID from `blockhash(block.number - 1)`, which differs between `forge script` simulation and broadcast. `script/local.mjs` and `script/verify.mjs` handle this automatically via two steps:
+
+1. Broadcast `script/DeployLocalVRF.s.sol:DeployLocalVRF` to deploy the mock coordinator and create the subscription.
+2. Read the on-chain `SubscriptionCreated` log and pass `LOCAL_VRF_COORDINATOR` and `LOCAL_VRF_SUBSCRIPTION_ID` to `script/DeployAllLocal.s.sol:DeployAllLocal`.
 
 ### 6. Verify Setup
 
@@ -137,8 +145,8 @@ forge test --match-test testCoinFlipVRF -vv
 
 ## Additional Resources
 
-- [Chainlink VRF Documentation](https://docs.chain.link/vrf/v2/introduction)
-- [VRF Best Practices](https://docs.chain.link/vrf/v2/best-practices)
+- [Chainlink VRF v2.5 Documentation](https://docs.chain.link/vrf/v2-5/overview)
+- [VRF v2.5 Best Practices](https://docs.chain.link/vrf/v2-5/best-practices)
 - [Testnet Faucets](https://docs.chain.link/resources/link-token-contracts#testnet)
 
 ## Security Considerations

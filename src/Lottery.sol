@@ -6,8 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/interfaces/VRFCoordinatorV2Interface.sol";
-import "@chainlink/contracts/src/v0.8/VRFConsumerBaseV2.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
 import "./ReferralSystem.sol";
@@ -17,7 +17,7 @@ import "./ReferralSystem.sol";
  * @notice Weekly lottery system with VRF-powered fair draws
  * @dev Users buy tickets with GAME tokens, winners determined by VRF randomness
  */
-contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard {
+contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Role for lottery administration
@@ -26,11 +26,8 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
     /// @notice Role for pausing the contract
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
-    /// @notice VRF Coordinator interface
-    VRFCoordinatorV2Interface private immutable vrfCoordinator;
-
     /// @notice VRF subscription ID
-    uint64 private immutable subscriptionId;
+    uint256 public immutable subscriptionId;
 
     /// @notice VRF key hash (gas lane)
     bytes32 private immutable keyHash;
@@ -130,7 +127,6 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
     error NotWinner();
     error PrizeAlreadyClaimed();
     error InvalidPrizeDistribution();
-    error ZeroAddress();
 
     /**
      * @notice Constructor
@@ -146,7 +142,7 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
      */
     constructor(
         address vrfCoordinatorAddress,
-        uint64 subscriptionId_,
+        uint256 subscriptionId_,
         bytes32 keyHash_,
         address gameTokenAddress,
         address prizePoolAddress,
@@ -154,7 +150,7 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         address treasuryAddress,
         uint256 initialTicketPrice,
         address admin
-    ) VRFConsumerBaseV2(vrfCoordinatorAddress) {
+    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
         if (
             vrfCoordinatorAddress == address(0) ||
             gameTokenAddress == address(0) ||
@@ -164,7 +160,6 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
             admin == address(0)
         ) revert ZeroAddress();
 
-        vrfCoordinator = VRFCoordinatorV2Interface(vrfCoordinatorAddress);
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
         gameToken = IERC20(gameTokenAddress);
@@ -177,6 +172,12 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(LOTTERY_ADMIN_ROLE, admin);
         _grantRole(PAUSER_ROLE, admin);
+
+        // VRFConsumerBaseV2Plus initializes ConfirmedOwner with msg.sender;
+        // propose admin immediately so the deployer does not retain coordinator-swap control.
+        if (admin != msg.sender) {
+            transferOwnership(admin);
+        }
 
         // Set default prize distribution (50%, 30%, 20%, 0%, 0%)
         prizeDistribution = PrizeDistribution({
@@ -237,12 +238,17 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
         }
 
         // Request VRF randomness
-        uint256 requestId = vrfCoordinator.requestRandomWords(
-            keyHash,
-            subscriptionId,
-            REQUEST_CONFIRMATIONS,
-            CALLBACK_GAS_LIMIT,
-            NUM_WORDS
+        uint256 requestId = s_vrfCoordinator.requestRandomWords(
+            VRFV2PlusClient.RandomWordsRequest({
+                keyHash: keyHash,
+                subId: subscriptionId,
+                requestConfirmations: REQUEST_CONFIRMATIONS,
+                callbackGasLimit: CALLBACK_GAS_LIMIT,
+                numWords: NUM_WORDS,
+                extraArgs: VRFV2PlusClient._argsToBytes(
+                    VRFV2PlusClient.ExtraArgsV1({nativePayment: false})
+                )
+            })
         );
 
         round.vrfRequestId = requestId;
@@ -256,7 +262,7 @@ contract Lottery is VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard 
      * @param requestId VRF request ID
      * @param randomWords Random words from VRF
      */
-    function fulfillRandomWords(uint256 requestId, uint256[] memory randomWords) internal override {
+    function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
         uint256 roundId = vrfRequestToRound[requestId];
         LotteryRound storage round = lotteryRounds[roundId];
         

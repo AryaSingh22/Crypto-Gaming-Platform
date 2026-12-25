@@ -13,7 +13,7 @@ import "../src/StakingPool.sol";
 import "../src/NFTMarketplace.sol";
 import "../src/PassUpgrade.sol";
 import "../src/ReferralSystem.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 /**
  * @title IntegrationTest
@@ -34,7 +34,7 @@ contract IntegrationTest is Test {
     PassUpgrade public passUpgrade;
     ReferralSystem public referralSystem;
     
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = makeAddr("treasury");
@@ -43,7 +43,7 @@ contract IntegrationTest is Test {
     address public player3 = address(0x5);
     address public revenueSource = address(0x6);
     
-    uint64 public constant SUBSCRIPTION_ID = 1;
+    uint256 public subscriptionId;
     bytes32 public constant KEY_HASH = 0x474e34a077df58807dbe9c96d3c009b23b3c6d0cce433e59bbf5b34f823bc56c;
     
     event BetPlaced(uint256 indexed betId, address indexed player, uint256 amount, ICoinFlip.Side side, uint256 requestId);
@@ -51,10 +51,10 @@ contract IntegrationTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
         vm.prank(admin);
-        vrfCoordinator.createSubscription();
-        vrfCoordinator.fundSubscription(SUBSCRIPTION_ID, 10 ether);
+        subscriptionId = vrfCoordinator.createSubscription();
+        vrfCoordinator.fundSubscription(subscriptionId, 10 ether);
         
         // Use vm.startPrank to ensure all subsequent calls use the admin address
         vm.startPrank(admin);
@@ -86,7 +86,7 @@ contract IntegrationTest is Test {
         
         coinFlip = new CoinFlip(
             address(vrfCoordinator),
-            SUBSCRIPTION_ID,
+            subscriptionId,
             KEY_HASH,
             address(prizePool),
             address(gameToken),
@@ -99,7 +99,7 @@ contract IntegrationTest is Test {
         // Deploy Phase 2 contracts
         lottery = new Lottery(
             address(vrfCoordinator),
-            SUBSCRIPTION_ID,
+            subscriptionId,
             KEY_HASH,
             address(gameToken),
             address(prizePool),
@@ -111,7 +111,7 @@ contract IntegrationTest is Test {
         
         pvpBetting = new PvPBetting(
             address(vrfCoordinator),
-            SUBSCRIPTION_ID,
+            subscriptionId,
             KEY_HASH,
             address(gameToken),
             address(gamePass),
@@ -152,9 +152,9 @@ contract IntegrationTest is Test {
         
         // Configure contracts
         // Add all contracts as VRF consumers
-        vrfCoordinator.addConsumer(SUBSCRIPTION_ID, address(coinFlip));
-        vrfCoordinator.addConsumer(SUBSCRIPTION_ID, address(lottery));
-        vrfCoordinator.addConsumer(SUBSCRIPTION_ID, address(pvpBetting));
+        vrfCoordinator.addConsumer(subscriptionId, address(coinFlip));
+        vrfCoordinator.addConsumer(subscriptionId, address(lottery));
+        vrfCoordinator.addConsumer(subscriptionId, address(pvpBetting));
         
         // Authorize games in PrizePool
         prizePool.authorizeGame(address(coinFlip), true);

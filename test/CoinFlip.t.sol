@@ -7,14 +7,14 @@ import "../src/interfaces/ICoinFlip.sol";
 import "../src/GameToken.sol";
 import "../src/GamePass.sol";
 import "../src/PrizePool.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract CoinFlipTest is Test {
     CoinFlip public coinFlip;
     PrizePool public prizePool;
     GameToken public gameToken;
     GamePass public gamePass;
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = address(0x2);
@@ -32,7 +32,7 @@ contract CoinFlipTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
         
         // Deploy GameToken
         gameToken = new GameToken(
@@ -64,7 +64,7 @@ contract CoinFlipTest is Test {
         vm.startPrank(admin);
         
         // Create VRF subscription
-        uint64 subId = vrfCoordinator.createSubscription();
+        uint256 subId = vrfCoordinator.createSubscription();
         
         // Deploy CoinFlip
         coinFlip = new CoinFlip(

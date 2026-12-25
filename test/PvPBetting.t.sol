@@ -5,14 +5,14 @@ import "forge-std/Test.sol";
 import "../src/PvPBetting.sol";
 import "../src/GameToken.sol";
 import "../src/GamePass.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 
 contract PvPBettingTest is Test {
     PvPBetting public pvpBetting;
     GameToken public gameToken;
     GamePass public gamePass;
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = address(0x2);
@@ -31,13 +31,13 @@ contract PvPBettingTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
         
         // Use vm.startPrank to ensure all subsequent calls use the admin address
         vm.startPrank(admin);
         
         // Create VRF subscription
-        uint64 subId = vrfCoordinator.createSubscription();
+        uint256 subId = vrfCoordinator.createSubscription();
         
         // Deploy GameToken
         gameToken = new GameToken(

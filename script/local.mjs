@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomBytes } from 'node:crypto'
 import { Contract, JsonRpcProvider, parseEther, ZeroHash } from 'ethers'
+import { deployLocalVRF } from './local-vrf.mjs'
 
 const rpc = 'http://127.0.0.1:8545'
 const children = new Set()
@@ -51,14 +52,25 @@ node.on('exit', () => {
 for (let i = 0; i < 50 && !(await ping()); i++) await delay(100)
 if (!/anvil/i.test(await ping())) throw Error('Anvil did not start.')
 console.log('Deploying local contracts. First-time Solidity compilation may take several minutes.')
-const deploy = run('forge', [
-  'script',
-  'script/DeployAllLocal.s.sol:DeployAllLocal',
-  '--rpc-url',
-  rpc,
-  '--broadcast',
-  '--non-interactive',
-])
+const { coordinator, subscriptionId } = await deployLocalVRF(rpc)
+const deploy = run(
+  'forge',
+  [
+    'script',
+    'script/DeployAllLocal.s.sol:DeployAllLocal',
+    '--rpc-url',
+    rpc,
+    '--broadcast',
+    '--non-interactive',
+  ],
+  {
+    env: {
+      ...process.env,
+      LOCAL_VRF_COORDINATOR: coordinator,
+      LOCAL_VRF_SUBSCRIPTION_ID: subscriptionId,
+    },
+  },
+)
 if ((await once(deploy, 'exit'))[0] !== 0) stop(1)
 
 const provider = new JsonRpcProvider(rpc, 31337, { cacheTimeout: -1, pollingInterval: 100 })
@@ -70,7 +82,7 @@ for (const [name, address] of Object.entries(contracts)) {
   if ((await provider.getCode(address)) === '0x') throw Error(name + ' is missing at ' + address)
 }
 const at = (name, signer = host) => new Contract(contracts[name], readArtifact(name), signer)
-const vrf = at('VRFCoordinatorV2Mock', admin),
+const vrf = at('VRFCoordinatorV2_5Mock', admin),
   lottery = at('Lottery', admin)
 const token = at('GameToken'),
   pass = at('GamePass'),

@@ -28,7 +28,7 @@ async function advanceTime(seconds: number) {
 // Helper to fulfill Chainlink VRF Mock request with custom output
 async function fulfillVRFRequest(txHash: `0x${string}`, consumerAddress: `0x${string}`, randomValue: bigint) {
   const receipt = await publicClient.getTransactionReceipt({ hash: txHash });
-  const mockAbi = loadAbi('VRFCoordinatorV2Mock');
+  const mockAbi = loadAbi('VRFCoordinatorV2_5Mock');
   
   // Find RandomWordsRequested log
   const logs = parseEventLogs({
@@ -412,7 +412,7 @@ async function runTier1Tests() {
     const blockNumber = block.number;
     
     // Fulfill using the last request event
-    const mockAbi = loadAbi('VRFCoordinatorV2Mock');
+    const mockAbi = loadAbi('VRFCoordinatorV2_5Mock');
     const logs = await publicClient.getLogs({
       address: cDeployer.vrfCoordinator.address,
       event: {

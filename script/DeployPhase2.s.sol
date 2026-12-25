@@ -68,7 +68,7 @@ contract DeployPhase2 is Script {
         // VRF Configuration
         address vrfCoordinator;
         bytes32 keyHash;
-        uint64 subscriptionId;
+        uint256 subscriptionId;
         
         // Addresses
         address treasury;
@@ -95,6 +95,9 @@ contract DeployPhase2 is Script {
         
         // Log deployment results
         logPhase2Deployment(contracts);
+        if (config.admin != vm.addr(deployerPrivateKey)) {
+            console.log("IMPORTANT: Admin must call acceptOwnership() on CoinFlip, Lottery, and PvPBetting to finalize VRF coordinator ownership transfer.");
+        }
         
         // Save deployment addresses
         savePhase2Addresses(contracts);
@@ -128,7 +131,7 @@ contract DeployPhase2 is Script {
                 // VRF
                 vrfCoordinator: vm.envAddress("POLYGON_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("POLYGON_KEY_HASH"),
-                subscriptionId: uint64(vm.envUint("POLYGON_SUBSCRIPTION_ID")),
+                subscriptionId: vm.envUint("POLYGON_SUBSCRIPTION_ID"),
                 
                 // Addresses
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
@@ -161,7 +164,7 @@ contract DeployPhase2 is Script {
                 // VRF
                 vrfCoordinator: vm.envAddress("ARBITRUM_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("ARBITRUM_KEY_HASH"),
-                subscriptionId: uint64(vm.envUint("ARBITRUM_SUBSCRIPTION_ID")),
+                subscriptionId: vm.envUint("ARBITRUM_SUBSCRIPTION_ID"),
                 
                 // Addresses
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
@@ -422,9 +425,10 @@ contract LocalPhase2Deploy is Script {
         
         vm.startBroadcast(deployerPrivateKey);
         
-        // Deploy VRF Mock
-        VRFCoordinatorV2Mock vrfMock = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
-        uint64 subscriptionId = vrfMock.createSubscription();
+        // Use VRF v2.5 mock created in Step 1 (script/DeployLocalVRF.s.sol) so subId matches on-chain state
+        address vrfCoordinatorAddress = vm.envAddress("LOCAL_VRF_COORDINATOR");
+        uint256 subscriptionId = vm.envUint("LOCAL_VRF_SUBSCRIPTION_ID");
+        VRFCoordinatorV2_5Mock vrfMock = VRFCoordinatorV2_5Mock(vrfCoordinatorAddress);
         vrfMock.fundSubscription(subscriptionId, 10 ether);
         
         // Deploy all contracts using the Phase 2 script logic
@@ -437,4 +441,4 @@ contract LocalPhase2Deploy is Script {
 }
 
 // Helper import for VRF Mock
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
