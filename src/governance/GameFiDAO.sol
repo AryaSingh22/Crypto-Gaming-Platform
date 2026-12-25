@@ -3,8 +3,8 @@ pragma solidity ^0.8.19;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
-import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol"; 
-import "@openzeppelin/contracts/access/AccessControl.sol"; 
+import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
+import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/utils/Address.sol";
@@ -76,7 +76,8 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         Defeated,
         Succeeded,
         Executed,
-        Cancelled
+        Cancelled,
+        Expired
     }
 
     enum ProposalType {
@@ -105,8 +106,8 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
     }
 
     struct VotingConfig {
-        uint256 votingDelay;      // Delay before voting starts (in blocks)
-        uint256 votingPeriod;     // Voting duration (in blocks)
+        uint256 votingDelay;      // Delay before voting starts (in seconds)
+        uint256 votingPeriod;     // Voting duration (in seconds)
         uint256 proposalThreshold; // Minimum tokens needed to propose
         uint256 quorumThreshold;   // Minimum votes needed for quorum (percentage)
     }
@@ -114,11 +115,13 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
     bytes32 public constant PROPOSER_ROLE = keccak256("PROPOSER_ROLE");
     bytes32 public constant EXECUTOR_ROLE = keccak256("EXECUTOR_ROLE");
     bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
+    uint256 public constant EXECUTION_GRACE_PERIOD = 14 days;
 
     GovernanceToken public immutable governanceToken;
     
     uint256 public proposalCount;
     mapping(uint256 => Proposal) public proposals;
+    mapping(uint256 => uint256) public proposalSnapshot; // Block snapshot for voting power & quorum
     mapping(uint256 => mapping(address => bool)) public hasVoted;
     mapping(uint256 => mapping(address => uint8)) public votes; // 0=against, 1=for, 2=abstain
     
@@ -180,6 +183,8 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         });
 
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+        // Allow governance proposals that pass to administer the DAO itself
+        _grantRole(DEFAULT_ADMIN_ROLE, address(this));
         _grantRole(PROPOSER_ROLE, msg.sender);
         _grantRole(EXECUTOR_ROLE, msg.sender);
         _grantRole(GUARDIAN_ROLE, msg.sender);
@@ -199,14 +204,16 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         require(bytes(title).length > 0, "Title cannot be empty");
         require(bytes(description).length > 0, "Description cannot be empty");
         
-        // Check proposer has minimum tokens
-        uint256 proposerVotes = governanceToken.getVotes(msg.sender);
+        // Check proposer has minimum voting power at the snapshot block
+        uint256 snapshotBlock = block.number > 0 ? block.number - 1 : 0;
+        uint256 proposerVotes = governanceToken.getPastVotes(msg.sender, snapshotBlock);
         require(proposerVotes >= votingConfig.proposalThreshold, "Below proposal threshold");
 
         uint256 proposalId = ++proposalCount;
         uint256 startTime = block.timestamp + votingConfig.votingDelay;
         uint256 endTime = startTime + votingConfig.votingPeriod;
 
+        proposalSnapshot[proposalId] = snapshotBlock;
         proposals[proposalId] = Proposal({
             id: proposalId,
             proposer: msg.sender,
@@ -257,7 +264,8 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         require(block.timestamp <= proposal.endTime, "Voting ended");
         require(!proposal.cancelled, "Proposal cancelled");
 
-        uint256 weight = governanceToken.getVotes(msg.sender);
+        // Use voting power snapshotted at proposal creation to prevent transfer double-voting
+        uint256 weight = governanceToken.getPastVotes(msg.sender, proposalSnapshot[proposalId]);
         require(weight > 0, "No voting power");
 
         hasVoted[proposalId][msg.sender] = true;
@@ -283,10 +291,17 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         Proposal storage proposal = proposals[proposalId];
         proposal.executed = true;
 
-        // Execute the proposal
+        // Execute the proposal (works for both EOA ETH transfers and contract calls)
         if (proposal.targetContract != address(0)) {
-            (bool success, ) = proposal.targetContract.call{value: proposal.value}(proposal.executionData);
-            require(success, "Execution failed");
+            (bool success, bytes memory returnData) = proposal.targetContract.call{value: proposal.value}(proposal.executionData);
+            if (!success) {
+                if (returnData.length > 0) {
+                    assembly {
+                        revert(add(returnData, 32), mload(returnData))
+                    }
+                }
+                revert("Execution failed");
+            }
         }
 
         emit ProposalExecuted(proposalId);
@@ -328,13 +343,17 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
             return ProposalState.Active;
         }
 
-        // Voting ended, check results
+        // Voting ended, check results against snapshotted total supply
         uint256 totalVotes = proposal.forVotes + proposal.againstVotes + proposal.abstainVotes;
-        uint256 totalSupply = governanceToken.totalSupply();
+        uint256 totalSupply = governanceToken.getPastTotalSupply(proposalSnapshot[proposalId]);
         uint256 quorum = (totalSupply * votingConfig.quorumThreshold) / 100;
 
         if (totalVotes < quorum || proposal.againstVotes >= proposal.forVotes) {
             return ProposalState.Defeated;
+        }
+
+        if (block.timestamp > proposal.endTime + EXECUTION_GRACE_PERIOD) {
+            return ProposalState.Expired;
         }
 
         return ProposalState.Succeeded;

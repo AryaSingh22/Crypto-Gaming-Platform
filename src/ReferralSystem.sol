@@ -76,8 +76,14 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
     /// @notice Mapping from user to referral data
     mapping(address => ReferralData) public referralData;
 
+    /// @notice Baseline tier 0 reward rate used to scale activity reward rates by tier
+    uint256 private constant BASE_REFERRAL_RATE = 200;
+
     /// @notice Mapping from referral code to user address
     mapping(string => address) public referralCodes;
+
+    /// @notice Previously claimed and released codes (permanently retired to prevent hijacking)
+    mapping(string => bool) public retiredCodes;
 
     /// @notice Mapping from user to their referral code
     mapping(address => string) public userReferralCodes;
@@ -200,7 +206,7 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
         string calldata userCode
     ) external whenNotPaused {
         if (referralData[msg.sender].isActive) revert UserAlreadyRegistered();
-        if (referralCodes[userCode] != address(0)) revert CodeAlreadyExists();
+        if (referralCodes[userCode] != address(0) || retiredCodes[userCode]) revert CodeAlreadyExists();
         if (bytes(userCode).length == 0 || bytes(userCode).length > 20) revert InvalidCode();
 
         address referrer = address(0);
@@ -246,7 +252,9 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
                 referrer,
                 ActivityType.Registration,
                 0,
-                block.timestamp
+                block.timestamp,
+                false,
+                0
             );
         }
 
@@ -274,7 +282,33 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
             return; // No referrer or inactive user
         }
 
-        _recordActivity(user, userData.referrer, activityType, volume, block.timestamp);
+        _recordActivity(user, userData.referrer, activityType, volume, block.timestamp, false, 0);
+    }
+
+    /**
+     * @notice Record user activity with referral reward capped at the house fee collected
+     * @param user User who performed the activity
+     * @param activityType Type of activity
+     * @param volume Volume/amount of the activity
+     * @param maxFeeBudget Maximum reward budget backed by house fees
+     */
+    function recordActivityWithFee(
+        address user,
+        ActivityType activityType,
+        uint256 volume,
+        uint256 maxFeeBudget
+    ) external onlyRole(ACTIVITY_RECORDER_ROLE) whenNotPaused {
+        if (user == address(0)) revert ZeroAddress();
+        if (volume < minimumActivityVolume && activityType != ActivityType.Registration) {
+            revert InsufficientVolume();
+        }
+
+        ReferralData storage userData = referralData[user];
+        if (!userData.isActive || userData.referrer == address(0)) {
+            return; // No referrer or inactive user
+        }
+
+        _recordActivity(user, userData.referrer, activityType, volume, block.timestamp, true, maxFeeBudget);
     }
 
     /**
@@ -283,13 +317,14 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
      */
     function updateReferralCode(string calldata newCode) external whenNotPaused {
         if (!referralData[msg.sender].isActive) revert InvalidReferrer();
-        if (referralCodes[newCode] != address(0)) revert CodeAlreadyExists();
+        if (referralCodes[newCode] != address(0) || retiredCodes[newCode]) revert CodeAlreadyExists();
         if (bytes(newCode).length == 0 || bytes(newCode).length > 20) revert InvalidCode();
 
         string memory oldCode = userReferralCodes[msg.sender];
         
-        // Remove old code
+        // Retire old code permanently so nobody can hijack shared referral links
         if (bytes(oldCode).length > 0) {
+            retiredCodes[oldCode] = true;
             delete referralCodes[oldCode];
         }
 
@@ -425,6 +460,7 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
         uint256 bonusRate,
         string calldata name
     ) external onlyRole(REFERRAL_ADMIN_ROLE) {
+        require(rewardRate <= 10000, "Reward rate too high");
         referralTiers[tierLevel] = ReferralTier({
             minReferrals: minReferrals,
             rewardRate: rewardRate,
@@ -504,13 +540,20 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
         address referrer,
         ActivityType activityType,
         uint256 volume,
-        uint256 timestamp
+        uint256 timestamp,
+        bool capByFee,
+        uint256 maxFeeBudget
     ) internal {
-        // Calculate base reward
-        uint256 baseReward = (volume * activityRewardRates[activityType]) / 10000;
+        // Calculate base reward honoring both the activity rate and the referrer's tier rewardRate
+        uint256 activityRate = activityRewardRates[activityType];
+        uint256 tierLevel = referralData[referrer].tierLevel;
+        uint256 effectiveRate = activityRate;
+        if (activityRate > 0 && tierLevel < tierCount) {
+            effectiveRate = (activityRate * referralTiers[tierLevel].rewardRate) / BASE_REFERRAL_RATE;
+        }
+        uint256 baseReward = (volume * effectiveRate) / 10000;
         
         // Apply tier bonus
-        uint256 tierLevel = referralData[referrer].tierLevel;
         if (tierLevel < tierCount) {
             uint256 tierBonus = (baseReward * referralTiers[tierLevel].bonusRate) / 10000;
             baseReward += tierBonus;
@@ -528,29 +571,38 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
         if (baseReward > maxRewardPerActivity) {
             baseReward = maxRewardPerActivity;
         }
+        if (capByFee && baseReward > maxFeeBudget) {
+            baseReward = maxFeeBudget;
+        }
 
-        // Pay reward if sufficient funds
-        if (baseReward > 0 && gameToken.balanceOf(treasury) >= baseReward) {
+        // Pay reward only if treasury has both balance and allowance; record only what was actually paid
+        uint256 paidReward = 0;
+        if (
+            baseReward > 0 &&
+            gameToken.balanceOf(treasury) >= baseReward &&
+            gameToken.allowance(treasury, address(this)) >= baseReward
+        ) {
             gameToken.safeTransferFrom(treasury, referrer, baseReward);
+            paidReward = baseReward;
             
             // Update referrer's data
-            referralData[referrer].totalRewards += baseReward;
+            referralData[referrer].totalRewards += paidReward;
             referralData[referrer].totalVolume += volume;
             
             // Update global stats
-            totalRewardsPaid += baseReward;
+            totalRewardsPaid += paidReward;
             totalVolumeGenerated += volume;
 
-            emit RewardsPaid(referrer, user, baseReward, activityType);
+            emit RewardsPaid(referrer, user, paidReward, activityType);
         }
 
-        // Record activity
+        // Record activity with actual paid reward
         ActivityRecord memory record = ActivityRecord({
             user: user,
             referrer: referrer,
             activityType: activityType,
             volume: volume,
-            rewards: baseReward,
+            rewards: paidReward,
             timestamp: timestamp,
             txHash: keccak256(abi.encodePacked(user, referrer, volume, timestamp))
         });
@@ -559,7 +611,7 @@ contract ReferralSystem is AccessControl, Pausable, ReentrancyGuard {
         activityHistory.push(record);
         userActivityIndices[user].push(activityIndex);
 
-        emit ActivityRecorded(user, referrer, activityType, volume, baseReward);
+        emit ActivityRecorded(user, referrer, activityType, volume, paidReward);
 
         // Check for tier upgrade
         _checkTierUpgrade(referrer);

@@ -14,8 +14,8 @@ contract GameFiDAOTest is Test {
     address public voter2 = address(0x4);
     address public treasury = address(0x5);
 
-    uint256 public constant VOTING_DELAY = 1; // 1 block
-    uint256 public constant VOTING_PERIOD = 10; // 10 blocks
+    uint256 public constant VOTING_DELAY = 1; // 1 second
+    uint256 public constant VOTING_PERIOD = 10; // 10 seconds
     uint256 public constant PROPOSAL_THRESHOLD = 100_000e18;
     uint256 public constant QUORUM_THRESHOLD = 4; // 4%
 
@@ -40,7 +40,7 @@ contract GameFiDAOTest is Test {
         
         // Distribute tokens
         token.mint(proposer, PROPOSAL_THRESHOLD);
-        token.mint(voter1, 1_000_000e18);
+        token.mint(voter1, 5_000_000e18);
         token.mint(voter2, 1_000_000e18);
         
         vm.stopPrank();
@@ -54,6 +54,9 @@ contract GameFiDAOTest is Test {
         
         vm.prank(voter2);
         token.delegate(voter2);
+
+        // Advance past delegation block so proposal snapshots include delegated voting power
+        vm.roll(block.number + 1);
     }
 
     function testPropose() public {
@@ -83,8 +86,7 @@ contract GameFiDAOTest is Test {
         );
         
         // Advance to active state
-        vm.roll(block.number + VOTING_DELAY + 1);
-        vm.warp(block.timestamp + VOTING_DELAY * 12 + 1); // Approximate time
+        vm.warp(block.timestamp + VOTING_DELAY + 1);
         
         vm.prank(voter1);
         dao.castVote(proposalId, 1, "Support"); // 1 = For
@@ -105,13 +107,13 @@ contract GameFiDAOTest is Test {
             ""
         );
         
-        vm.roll(block.number + VOTING_DELAY + 1);
+        vm.warp(block.timestamp + VOTING_DELAY + 1);
         
         vm.prank(voter1);
         dao.castVote(proposalId, 1, "Support");
         
         // Advance to end of voting period
-        vm.roll(block.number + VOTING_PERIOD + 1);
+        vm.warp(block.timestamp + VOTING_PERIOD + 1);
         
         assertEq(uint(dao.getProposalState(proposalId)), uint(GameFiDAO.ProposalState.Succeeded));
         

@@ -51,6 +51,14 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
     mapping(bytes32 => uint256) public signatureCount;
     mapping(address => uint256) public userNonces;
 
+    // Multi-validator release quorum and replay protection
+    uint256 public minReleaseValidators = 3;
+    mapping(bytes32 => bool) public processedReleases;
+    mapping(bytes32 => bool) public processedRequestHashes;
+    mapping(bytes32 => mapping(address => bool)) public releaseApprovals;
+    mapping(bytes32 => uint256) public releaseApprovalCount;
+    mapping(bytes32 => address[]) private _releaseApprovers;
+
     // Events
     event BridgeRequestCreated(
         bytes32 indexed requestHash,
@@ -79,6 +87,26 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
         uint256 minValidators,
         uint256 bridgeFee
     );
+
+    event ReleaseApproved(
+        bytes32 indexed releaseHash,
+        bytes32 indexed originalRequestHash,
+        address indexed validator,
+        uint256 approvalCount,
+        uint256 requiredApprovals
+    );
+
+    event BridgedAssetReleased(
+        bytes32 indexed releaseHash,
+        bytes32 indexed originalRequestHash,
+        address indexed user,
+        address tokenContract,
+        uint256 tokenId,
+        bool isNFT,
+        uint256 amount
+    );
+
+    event MinReleaseValidatorsUpdated(uint256 minValidators);
 
     modifier validChain(uint256 chainId) {
         require(chainConfigs[chainId].isActive, "Chain not supported");
@@ -234,7 +262,7 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
     function signBridgeRequest(
         bytes32 requestHash,
         bytes calldata signature
-    ) external onlyRole(VALIDATOR_ROLE) {
+    ) external onlyRole(VALIDATOR_ROLE) whenNotPaused {
         require(bridgeRequests[requestHash].user != address(0), "Request does not exist");
         require(!bridgeRequests[requestHash].processed, "Request already processed");
         require(!validatorSignatures[requestHash][msg.sender], "Already signed");
@@ -245,7 +273,7 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
             requestHash
         ));
         address signer = messageHash.recover(signature);
-        require(hasRole(VALIDATOR_ROLE, signer), "Invalid validator signature");
+        require(signer == msg.sender && hasRole(VALIDATOR_ROLE, signer), "Invalid validator signature");
 
         validatorSignatures[requestHash][msg.sender] = true;
         signatureCount[requestHash]++;
@@ -276,7 +304,75 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @dev Release bridged assets back to user (called by validators on target chain)
+     * @dev Compute canonical hash binding all release parameters to this bridge and chain
+     */
+    function getReleaseHash(
+        address user,
+        address tokenContract,
+        uint256 tokenId,
+        bool isNFT,
+        uint256 amount,
+        bytes32 originalRequestHash
+    ) public view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                address(this),
+                block.chainid,
+                user,
+                tokenContract,
+                tokenId,
+                isNFT,
+                amount,
+                originalRequestHash
+            )
+        );
+    }
+
+    /**
+     * @dev Approve releasing a bridged asset once verified on the source chain
+     */
+    function approveRelease(
+        address user,
+        address tokenContract,
+        uint256 tokenId,
+        bool isNFT,
+        uint256 amount,
+        bytes32 originalRequestHash
+    ) external onlyRole(VALIDATOR_ROLE) whenNotPaused {
+        require(user != address(0), "Invalid user");
+        require(tokenContract != address(0), "Invalid token");
+        require(originalRequestHash != bytes32(0), "Invalid request hash");
+        if (!isNFT) {
+            require(amount > 0, "Invalid amount");
+        }
+
+        bytes32 releaseHash = getReleaseHash(
+            user,
+            tokenContract,
+            tokenId,
+            isNFT,
+            amount,
+            originalRequestHash
+        );
+        require(!processedReleases[releaseHash], "Release already processed");
+        require(!processedRequestHashes[originalRequestHash], "Original request already released");
+        require(!releaseApprovals[releaseHash][msg.sender], "Already approved");
+
+        releaseApprovals[releaseHash][msg.sender] = true;
+        _releaseApprovers[releaseHash].push(msg.sender);
+        releaseApprovalCount[releaseHash]++;
+
+        emit ReleaseApproved(
+            releaseHash,
+            originalRequestHash,
+            msg.sender,
+            releaseApprovalCount[releaseHash],
+            minReleaseValidators
+        );
+    }
+
+    /**
+     * @dev Release bridged assets back to user once multi-validator quorum is met
      */
     function releaseBridgedAsset(
         address user,
@@ -284,13 +380,65 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
         uint256 tokenId,
         bool isNFT,
         uint256 amount,
-        bytes32 /*originalRequestHash*/
-    ) external onlyRole(VALIDATOR_ROLE) nonReentrant {
+        bytes32 originalRequestHash
+    ) external onlyRole(VALIDATOR_ROLE) whenNotPaused nonReentrant {
+        require(user != address(0), "Invalid user");
+        require(tokenContract != address(0), "Invalid token");
+        require(originalRequestHash != bytes32(0), "Invalid request hash");
+        if (!isNFT) {
+            require(amount > 0, "Invalid amount");
+        }
+
+        bytes32 releaseHash = getReleaseHash(
+            user,
+            tokenContract,
+            tokenId,
+            isNFT,
+            amount,
+            originalRequestHash
+        );
+        require(!processedReleases[releaseHash], "Release already processed");
+        require(!processedRequestHashes[originalRequestHash], "Original request already released");
+
+        // Count only approvals from addresses that still hold VALIDATOR_ROLE
+        uint256 validApprovals = 0;
+        address[] storage approvers = _releaseApprovers[releaseHash];
+        for (uint256 i = 0; i < approvers.length && validApprovals < minReleaseValidators; i++) {
+            if (hasRole(VALIDATOR_ROLE, approvers[i])) {
+                validApprovals++;
+            }
+        }
+        require(validApprovals >= minReleaseValidators, "Insufficient validator approvals");
+
+        processedReleases[releaseHash] = true;
+        processedRequestHashes[originalRequestHash] = true;
+
         if (isNFT) {
+            // Retain transferFrom (after CEI + nonReentrant) so contract recipients lacking
+            // onERC721Received cannot revert and permanently wedge a validator-approved release.
             IERC721(tokenContract).transferFrom(address(this), user, tokenId);
         } else {
             require(IERC20(tokenContract).transfer(user, amount), "Token transfer failed");
         }
+
+        emit BridgedAssetReleased(
+            releaseHash,
+            originalRequestHash,
+            user,
+            tokenContract,
+            tokenId,
+            isNFT,
+            amount
+        );
+    }
+
+    /**
+     * @dev Update minimum validator quorum required to release bridged assets
+     */
+    function setMinReleaseValidators(uint256 _minValidators) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(_minValidators >= 2, "Need at least 2 validators");
+        minReleaseValidators = _minValidators;
+        emit MinReleaseValidatorsUpdated(_minValidators);
     }
 
     /**
@@ -303,6 +451,7 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
         uint256 bridgeFee,
         address bridgeContract
     ) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(!isActive || minValidators >= 2, "Need at least 2 validators");
         chainConfigs[chainId] = ChainConfig({
             isActive: isActive,
             minValidators: minValidators,

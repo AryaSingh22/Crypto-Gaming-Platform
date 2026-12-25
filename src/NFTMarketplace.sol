@@ -105,6 +105,30 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
     /// @notice Mapping for bid amounts to refund
     mapping(address => uint256) public pendingReturns;
 
+    /// @notice Fee rates snapshotted at listing creation so admin changes cannot affect active listings
+    struct FeeSnapshot {
+        uint16 marketplaceFee;
+        uint16 royaltyFee;
+    }
+
+    /// @notice Snapshotted fees per listing ID
+    mapping(uint256 => FeeSnapshot) public listingFees;
+
+    /// @notice Escrowed NFTs whose direct safeTransferFrom reverted (e.g. non-ERC721Receiver buyer)
+    mapping(uint256 => address) public pendingNFTs;
+
+    /// @notice Tracks GamePass token IDs actively escrowed for listings
+    mapping(uint256 => bool) public isEscrowed;
+
+    /// @notice Timestamp when contract was last paused (0 when active)
+    uint256 public pausedAt;
+
+    /// @notice Cumulative paused duration across pause/unpause cycles
+    uint256 public totalPausedTime;
+
+    /// @notice Cumulative paused duration snapshotted when an auction endTime is set/extended
+    mapping(uint256 => uint256) public listingPauseSnapshot;
+
     /// @notice Events
     event ListingCreated(
         uint256 indexed listingId,
@@ -140,6 +164,8 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
     event AuctionExtended(uint256 indexed listingId, uint256 newEndTime);
     event MarketplaceFeeUpdated(uint16 newFee);
     event RoyaltyFeeUpdated(uint16 newFee);
+    event NFTClaimPending(uint256 indexed tokenId, address indexed claimant);
+    event NFTClaimed(uint256 indexed tokenId, address indexed claimant, address indexed to);
 
     /// @notice Custom errors
     error InvalidTokenId();
@@ -158,6 +184,9 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
     error InsufficientBalance();
     error TransferFailed();
     error ZeroAddress();
+    error DirectTransferNotAllowed();
+    error NotNFTClaimant();
+    error TokenInEscrow();
 
     /**
      * @notice Constructor
@@ -230,6 +259,11 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         });
 
         userListings[msg.sender].push(listingId);
+        listingFees[listingId] = FeeSnapshot({
+            marketplaceFee: marketplaceFee,
+            royaltyFee: royaltyFee
+        });
+        isEscrowed[tokenId] = true;
 
         // Transfer NFT to marketplace for escrow
         gamePass.safeTransferFrom(msg.sender, address(this), tokenId);
@@ -276,6 +310,12 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         });
 
         userListings[msg.sender].push(listingId);
+        listingFees[listingId] = FeeSnapshot({
+            marketplaceFee: marketplaceFee,
+            royaltyFee: royaltyFee
+        });
+        listingPauseSnapshot[listingId] = _currentPausedTime();
+        isEscrowed[tokenId] = true;
 
         // Transfer NFT to marketplace for escrow
         gamePass.safeTransferFrom(msg.sender, address(this), tokenId);
@@ -297,6 +337,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
 
         listing.status = ListingStatus.Sold;
 
+        gameToken.safeTransferFrom(msg.sender, address(this), listing.price);
         _executeSale(listingId, msg.sender, listing.price);
 
         emit ListingSold(listingId, listing.seller, msg.sender, listing.tokenId, listing.price);
@@ -313,7 +354,8 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         if (listing.seller == address(0)) revert ListingNotFound();
         if (listing.status != ListingStatus.Active) revert ListingNotActive();
         if (listing.listingType != ListingType.Auction) revert ListingNotFound();
-        if (block.timestamp >= listing.endTime) revert AuctionStillActive();
+        uint256 endTime = effectiveEndTime(listingId);
+        if (block.timestamp >= endTime) revert AuctionStillActive();
         if (listing.seller == msg.sender) revert CannotBidOnOwnListing();
 
         uint256 minBid = listing.currentBid > 0 ? 
@@ -347,8 +389,9 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         userBids[msg.sender].push(listingId);
 
         // Extend auction if bid placed near end
-        if (listing.endTime - block.timestamp < AUCTION_EXTENSION) {
+        if (endTime - block.timestamp < AUCTION_EXTENSION) {
             listing.endTime = block.timestamp + AUCTION_EXTENSION;
+            listingPauseSnapshot[listingId] = _currentPausedTime();
             emit AuctionExtended(listingId, listing.endTime);
         }
 
@@ -359,13 +402,13 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @notice End auction and transfer NFT to winner
      * @param listingId Listing ID
      */
-    function endAuction(uint256 listingId) external nonReentrant {
+    function endAuction(uint256 listingId) external whenNotPaused nonReentrant {
         Listing storage listing = listings[listingId];
         
         if (listing.seller == address(0)) revert ListingNotFound();
         if (listing.listingType != ListingType.Auction) revert ListingNotFound();
         if (listing.status != ListingStatus.Active) revert ListingNotActive();
-        if (block.timestamp < listing.endTime) revert AuctionNotEnded();
+        if (block.timestamp < effectiveEndTime(listingId)) revert AuctionNotEnded();
 
         listing.status = ListingStatus.Sold;
 
@@ -379,7 +422,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         } else {
             // No bids - return NFT to seller
             listing.status = ListingStatus.Expired;
-            gamePass.safeTransferFrom(address(this), listing.seller, listing.tokenId);
+            _deliverNFT(listing.seller, listing.tokenId);
             emit AuctionEnded(listingId, address(0), 0);
         }
     }
@@ -403,9 +446,40 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
         listing.status = ListingStatus.Cancelled;
 
         // Return NFT to seller
-        gamePass.safeTransferFrom(address(this), listing.seller, listing.tokenId);
+        _deliverNFT(listing.seller, listing.tokenId);
 
         emit ListingCancelled(listingId);
+    }
+
+    /**
+     * @notice Claim an NFT held in fallback escrow when safeTransferFrom failed during settlement
+     * @param tokenId Token ID to claim
+     * @param to Safe recipient address
+     */
+    function claimNFT(uint256 tokenId, address to) external nonReentrant {
+        if (pendingNFTs[tokenId] != msg.sender) revert NotNFTClaimant();
+        if (to == address(0)) revert ZeroAddress();
+        delete pendingNFTs[tokenId];
+        gamePass.safeTransferFrom(address(this), to, tokenId);
+        emit NFTClaimed(tokenId, msg.sender, to);
+    }
+
+    /**
+     * @notice Recover an ERC-721 accidentally sent via non-safe transferFrom
+     * @param nft NFT contract address
+     * @param tokenId Token ID to recover
+     * @param to Recipient address
+     */
+    function recoverERC721(address nft, uint256 tokenId, address to)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+        nonReentrant
+    {
+        if (nft == address(0) || to == address(0)) revert ZeroAddress();
+        if (nft == address(gamePass) && (isEscrowed[tokenId] || pendingNFTs[tokenId] != address(0))) {
+            revert TokenInEscrow();
+        }
+        IERC721(nft).safeTransferFrom(address(this), to, tokenId);
     }
 
     /**
@@ -424,7 +498,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @param newFee New fee in basis points (0-10000)
      */
     function setMarketplaceFee(uint16 newFee) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newFee <= 10000, "Fee cannot exceed 100%");
+        require(uint256(newFee) + royaltyFee <= 10000, "Fee cannot exceed 100%");
         marketplaceFee = newFee;
         emit MarketplaceFeeUpdated(newFee);
     }
@@ -434,7 +508,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @param newFee New fee in basis points (0-10000)
      */
     function setRoyaltyFee(uint16 newFee) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(newFee <= 10000, "Fee cannot exceed 100%");
+        require(uint256(newFee) + marketplaceFee <= 10000, "Fee cannot exceed 100%");
         royaltyFee = newFee;
         emit RoyaltyFeeUpdated(newFee);
     }
@@ -453,6 +527,7 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      */
     function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
+        pausedAt = block.timestamp;
     }
 
     /**
@@ -460,6 +535,22 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      */
     function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
+        totalPausedTime += block.timestamp - pausedAt;
+        pausedAt = 0;
+    }
+
+    /**
+     * @notice Effective end time of a listing, shifted forward by pause duration for auctions
+     * @param listingId Listing ID
+     * @return Effective end timestamp
+     */
+    function effectiveEndTime(uint256 listingId) public view returns (uint256) {
+        Listing storage listing = listings[listingId];
+        if (listing.listingType != ListingType.Auction || listing.endTime == 0) {
+            return listing.endTime;
+        }
+        uint256 pausedDelta = _currentPausedTime() - listingPauseSnapshot[listingId];
+        return listing.endTime + pausedDelta;
     }
 
     /**
@@ -468,7 +559,9 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      * @return Listing details
      */
     function getListing(uint256 listingId) external view returns (Listing memory) {
-        return listings[listingId];
+        Listing memory listing = listings[listingId];
+        listing.endTime = effectiveEndTime(listingId);
+        return listing;
     }
 
     /**
@@ -520,10 +613,11 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
      */
     function _executeSale(uint256 listingId, address buyer, uint256 price) internal {
         Listing storage listing = listings[listingId];
+        FeeSnapshot memory fees = listingFees[listingId];
         
-        // Calculate fees
-        uint256 marketplaceFeeAmount = (price * marketplaceFee) / 10000;
-        uint256 royaltyFeeAmount = (price * royaltyFee) / 10000;
+        // Calculate fees using snapshot captured at listing creation
+        uint256 marketplaceFeeAmount = (price * fees.marketplaceFee) / 10000;
+        uint256 royaltyFeeAmount = (price * fees.royaltyFee) / 10000;
         uint256 sellerAmount = price - marketplaceFeeAmount - royaltyFeeAmount;
 
         // Transfer payments
@@ -539,19 +633,37 @@ contract NFTMarketplace is IERC721Receiver, AccessControl, Pausable, ReentrancyG
             gameToken.safeTransfer(treasury, royaltyFeeAmount); // Platform gets royalty
         }
 
-        // Transfer NFT to buyer
-        gamePass.safeTransferFrom(address(this), buyer, listing.tokenId);
+        // Deliver NFT to buyer, falling back to pull-claim if buyer cannot receive ERC721
+        _deliverNFT(buyer, listing.tokenId);
     }
 
     /**
-     * @notice Handle NFT transfers to this contract
+     * @notice Deliver escrowed GamePass safely, falling back to pull-claim escrow on revert
+     */
+    function _deliverNFT(address to, uint256 tokenId) internal {
+        isEscrowed[tokenId] = false;
+        try gamePass.safeTransferFrom(address(this), to, tokenId) {} catch {
+            pendingNFTs[tokenId] = to;
+            emit NFTClaimPending(tokenId, to);
+        }
+    }
+
+    function _currentPausedTime() internal view returns (uint256) {
+        return paused() ? totalPausedTime + (block.timestamp - pausedAt) : totalPausedTime;
+    }
+
+    /**
+     * @notice Handle NFT transfers to this contract (only marketplace-initiated GamePass escrows)
      */
     function onERC721Received(
-        address,
+        address operator,
         address,
         uint256,
         bytes calldata
-    ) external pure override returns (bytes4) {
+    ) external view override returns (bytes4) {
+        if (msg.sender != address(gamePass) || operator != address(this)) {
+            revert DirectTransferNotAllowed();
+        }
         return IERC721Receiver.onERC721Received.selector;
     }
 

@@ -11,7 +11,11 @@ import "./interfaces/IPrizePool.sol";
 /**
  * @title PrizePool
  * @notice Vault contract that manages game liquidity, payouts, and fee collection
- * @dev Holds GAME tokens and pays out winnings to players while collecting house fees
+ * @dev Holds GAME tokens and pays out winnings to players while collecting house fees.
+ *      Design invariant: the configured house fee (`feeBps`) is routed 100% to `treasury`
+ *      on each payout rather than retained inside this vault. As a result, the pool itself
+ *      is intentionally EV-zero on fair 50/50 games (wins minus returned stakes cancel losses)
+ *      and must be replenished from treasury/liquidity reserves after negative variance.
  */
 contract PrizePool is IPrizePool, AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -270,6 +274,13 @@ contract PrizePool is IPrizePool, AccessControl, Pausable, ReentrancyGuard {
         totalPayoutsMade = totalPayouts;
         totalFeesCollected_ = totalFeesCollected;
         currentFeeBps = feeBps;
+    }
+
+    /**
+     * @notice Check whether the prize pool is paused
+     */
+    function paused() public view virtual override(IPrizePool, Pausable) returns (bool) {
+        return super.paused();
     }
 
     /**

@@ -20,7 +20,7 @@ contract TournamentSystemTest is Test {
         vm.startPrank(admin);
         
         gameToken = new GameToken("Game Token", "GAME", 1_000_000e18, 0, admin, admin);
-        monitoringSystem = new MonitoringSystem();
+        monitoringSystem = new MonitoringSystem(admin);
         
         tournamentSystem = new TournamentSystem(
             address(gameToken),
@@ -30,6 +30,7 @@ contract TournamentSystemTest is Test {
         
         // Setup roles
         tournamentSystem.grantRole(tournamentSystem.TOURNAMENT_ADMIN_ROLE(), admin);
+        monitoringSystem.grantRole(monitoringSystem.MONITOR_ROLE(), address(tournamentSystem));
         
         vm.stopPrank();
         
@@ -44,36 +45,45 @@ contract TournamentSystemTest is Test {
         vm.prank(admin);
         uint256 tournamentId = tournamentSystem.createTournament(
             "Test Tournament",
-            100e18, // Entry fee
-            1000e18, // Prize pool
-            10, // Max participants
-            block.timestamp + 3600, // Start time
-            block.timestamp + 7200 // End time
+            "Test Description",
+            TournamentSystem.GameType.CoinFlip,
+            100e18,
+            10,
+            block.timestamp + 3600,
+            3600,
+            false,
+            0
         );
         
         assertEq(tournamentId, 1);
         
-        TournamentSystem.Tournament memory t = tournamentSystem.getTournament(tournamentId);
-        assertEq(t.name, "Test Tournament");
-        assertEq(t.entryFee, 100e18);
+        (, string memory name, , , uint256 entryFee, , , , , , , , ) = tournamentSystem.tournaments(tournamentId);
+        assertEq(name, "Test Tournament");
+        assertEq(entryFee, 100e18);
     }
 
     function testJoinTournament() public {
         vm.prank(admin);
         uint256 tournamentId = tournamentSystem.createTournament(
             "Test Tournament",
+            "Test Description",
+            TournamentSystem.GameType.CoinFlip,
             100e18,
-            1000e18,
             10,
             block.timestamp + 3600,
-            block.timestamp + 7200
+            3600,
+            false,
+            0
         );
+        
+        vm.prank(admin);
+        tournamentSystem.openRegistration(tournamentId);
         
         vm.startPrank(player1);
         gameToken.approve(address(tournamentSystem), 100e18);
-        tournamentSystem.joinTournament(tournamentId);
+        tournamentSystem.registerForTournament(tournamentId);
         vm.stopPrank();
         
-        assertEq(tournamentSystem.getParticipantCount(tournamentId), 1);
+        assertEq(tournamentSystem.getTournamentParticipants(tournamentId).length, 1);
     }
 }

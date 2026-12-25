@@ -6,8 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/interfaces/VRFCoordinatorV2Interface.sol";
-import "@chainlink/contracts/src/v0.8/VRFConsumerBaseV2.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
+import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
 import "./interfaces/ICoinFlip.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
@@ -17,7 +17,7 @@ import "./GamePass.sol";
  * @notice Provably fair coin flip game using Chainlink VRF
  * @dev Players bet on heads or tails, outcomes determined by VRF randomness
  */
-contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, ReentrancyGuard {
+contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice Role for pausing the contract
@@ -26,11 +26,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     /// @notice Role for updating game parameters
     bytes32 public constant GAME_ADMIN_ROLE = keccak256("GAME_ADMIN_ROLE");
 
-    /// @notice VRF Coordinator interface
-    VRFCoordinatorV2Interface private immutable vrfCoordinator;
-
     /// @notice VRF subscription ID
-    uint64 private immutable subscriptionId;
+    uint256 public immutable subscriptionId;
 
     /// @notice VRF key hash (gas lane)
     bytes32 private immutable keyHash;
@@ -39,7 +36,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     uint16 private constant REQUEST_CONFIRMATIONS = 3;
 
     /// @notice VRF callback gas limit
-    uint32 private constant CALLBACK_GAS_LIMIT = 200000;
+    uint32 private constant CALLBACK_GAS_LIMIT = 400000;
 
     /// @notice Number of random words to request
     uint32 private constant NUM_WORDS = 1;
@@ -65,6 +62,12 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     /// @notice Total open exposure (sum of potential payouts)
     uint256 public totalOpenExposure;
 
+    /// @notice Total gross payouts owed to settled winners whose instant payout was deferred
+    uint256 public totalPendingPayouts;
+
+    /// @notice Pending gross payout owed per bet ID if PrizePool payout failed during callback
+    mapping(uint256 => uint256) public pendingPayouts;
+
     /// @notice Next bet ID
     uint256 public nextBetId;
 
@@ -86,17 +89,20 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     /// @notice Events
     event BetPlaced(uint256 indexed betId, address indexed player, uint256 amount, Side side, uint256 requestId);
     event BetSettled(uint256 indexed betId, address indexed player, bool won, uint256 payout, uint256 randomWord);
+    event PayoutDeferred(uint256 indexed betId, address indexed player, uint256 grossPayout);
+    event PayoutClaimed(uint256 indexed betId, address indexed player, uint256 grossPayout);
     event BetCancelled(uint256 indexed betId, address indexed player, uint256 refund);
     event MinBetUpdated(uint256 newMinBet);
     event MaxBetUpdated(uint256 newMaxBet);
     event VRFRequestFailed(uint256 indexed requestId, uint256 indexed betId);
 
     /// @notice Custom errors
-    error ZeroAddress();
     error ZeroAmount();
     error InvalidBetAmount();
     error InsufficientVaultBalance();
     error ExceedsMaxExposure();
+    error PrizePoolPaused();
+    error NoPendingPayout();
     error NoPassRequired();
     error BetAlreadySettled();
     error BetNotFound();
@@ -124,7 +130,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
      */
     constructor(
         address vrfCoordinatorAddress,
-        uint64 subscriptionId_,
+        uint256 subscriptionId_,
         bytes32 keyHash_,
         address prizePoolAddress,
         address gameTokenAddress,
@@ -132,7 +138,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         uint256 minBetAmount,
         uint256 maxBetAmount,
         address admin
-    ) VRFConsumerBaseV2(vrfCoordinatorAddress) {
+    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
         if (
             vrfCoordinatorAddress == address(0) ||
             prizePoolAddress == address(0) ||
@@ -145,7 +151,6 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
             revert InvalidBetAmount();
         }
 
-        vrfCoordinator = VRFCoordinatorV2Interface(vrfCoordinatorAddress);
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
         prizePool = IPrizePool(prizePoolAddress);
@@ -159,6 +164,12 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         _grantRole(PAUSER_ROLE, admin);
         _grantRole(GAME_ADMIN_ROLE, admin);
 
+        // VRFConsumerBaseV2Plus initializes ConfirmedOwner with msg.sender;
+        // propose admin immediately so the deployer does not retain coordinator-swap control.
+        if (admin != msg.sender) {
+            transferOwnership(admin);
+        }
+
         // Start bet IDs at 1
         nextBetId = 1;
     }
@@ -171,25 +182,31 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     function placeBet(Side side, uint256 amount) external override requiresPass whenNotPaused nonReentrant {
         if (uint8(side) > uint8(Side.Tails)) revert InvalidSide();
         if (amount < minBet || amount > maxBet) revert InvalidBetAmount();
+        if (prizePool.paused()) revert PrizePoolPaused();
 
         // Calculate potential payout (2x bet amount)
         uint256 potentialPayout = amount * 2;
 
-        // Check vault can cover the payout and exposure limits
+        // Check vault can cover the payout, deferred payouts, and exposure limits
         uint256 vaultBalance = prizePool.getAvailableBalance();
         if (vaultBalance < potentialPayout) revert InsufficientVaultBalance();
-        if (totalOpenExposure + potentialPayout > vaultBalance) revert ExceedsMaxExposure();
+        if (totalOpenExposure + totalPendingPayouts + potentialPayout > vaultBalance) revert ExceedsMaxExposure();
 
         // Transfer bet amount from player
         gameToken.safeTransferFrom(msg.sender, address(this), amount);
 
         // Request randomness from VRF
-        uint256 requestId = vrfCoordinator.requestRandomWords(
-            keyHash,
-            subscriptionId,
-            REQUEST_CONFIRMATIONS,
-            CALLBACK_GAS_LIMIT,
-            NUM_WORDS
+        uint256 requestId = s_vrfCoordinator.requestRandomWords(
+            VRFV2PlusClient.RandomWordsRequest({
+                keyHash: keyHash,
+                subId: subscriptionId,
+                requestConfirmations: REQUEST_CONFIRMATIONS,
+                callbackGasLimit: CALLBACK_GAS_LIMIT,
+                numWords: NUM_WORDS,
+                extraArgs: VRFV2PlusClient._argsToBytes(
+                    VRFV2PlusClient.ExtraArgsV1({nativePayment: false})
+                )
+            })
         );
 
         // Store bet data
@@ -220,7 +237,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
      * @param requestId VRF request ID
      * @param randomWords Array of random words
      */
-    function fulfillRandomWords(uint256 requestId, uint256[] memory randomWords) internal override {
+    function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
         uint256 betId = requestIdToBetId[requestId];
         if (betId == 0) return; // Invalid request ID
 
@@ -253,18 +270,48 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
         // Mark bet as settled
         bet.settled = true;
 
-        if (won) {
-            // Player wins - pay out via prize pool
-            prizePool.payout(bet.player, payout);
-        }
-
-        // Return remaining bet amount to prize pool (house keeps losing bets)
         uint256 remainingAmount = uint256(bet.amount);
-        if (remainingAmount > 0) {
+        if (won) {
+            // Try instant payout via PrizePool; if paused or temporarily underfunded,
+            // keep the player's stake here and record a claimable payout so the win is never lost.
+            // Note: PrizePool routes the house fee to treasury, keeping the pool EV-zero by design.
+            try prizePool.payout(bet.player, payout) {
+                if (remainingAmount > 0) {
+                    gameToken.safeTransfer(address(prizePool), remainingAmount);
+                }
+            } catch {
+                pendingPayouts[betId] = payout;
+                totalPendingPayouts += payout;
+                emit PayoutDeferred(betId, bet.player, payout);
+            }
+        } else if (remainingAmount > 0) {
+            // Return losing bet stake to prize pool
             gameToken.safeTransfer(address(prizePool), remainingAmount);
         }
 
         emit BetSettled(betId, bet.player, won, payout, randomWord);
+    }
+
+    /**
+     * @notice Claim a deferred winning payout once the PrizePool can pay it
+     * @param betId ID of the winning bet with a pending payout
+     */
+    function claimPayout(uint256 betId) external nonReentrant {
+        uint256 payout = pendingPayouts[betId];
+        if (payout == 0) revert NoPendingPayout();
+
+        Bet storage bet = bets[betId];
+        pendingPayouts[betId] = 0;
+        totalPendingPayouts -= payout;
+
+        prizePool.payout(bet.player, payout);
+
+        uint256 stake = uint256(bet.amount);
+        if (stake > 0) {
+            gameToken.safeTransfer(address(prizePool), stake);
+        }
+
+        emit PayoutClaimed(betId, bet.player, payout);
     }
 
     /**
@@ -339,7 +386,10 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2, AccessControl, Pausable, Reen
     function emergencyWithdraw(address to, uint256 amount) external onlyRole(DEFAULT_ADMIN_ROLE) whenPaused {
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
-        
+        uint256 reserved = totalPendingPayouts / 2;
+        uint256 available = gameToken.balanceOf(address(this));
+        if (available < reserved || amount > available - reserved) revert InsufficientVaultBalance();
+
         gameToken.safeTransfer(to, amount);
     }
 

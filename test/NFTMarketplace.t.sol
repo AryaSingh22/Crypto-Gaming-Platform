@@ -549,7 +549,7 @@ contract NFTMarketplaceTest is Test {
 
     // Fuzz tests
     function testFuzzFixedPriceListing(uint256 price) public {
-        vm.assume(price > 0 && price <= 100_000e18);
+        price = bound(price, 1, 100_000e18);
         
         vm.prank(seller);
         marketplace.createFixedPriceListing(tokenId1, price);
@@ -560,8 +560,8 @@ contract NFTMarketplaceTest is Test {
     }
 
     function testFuzzAuctionBid(uint256 startingBid, uint256 bidAmount) public {
-        vm.assume(startingBid > 0 && startingBid <= 10_000e18);
-        vm.assume(bidAmount >= startingBid && bidAmount <= 50_000e18);
+        startingBid = bound(startingBid, 1, 10_000e18);
+        bidAmount = bound(bidAmount, startingBid, 50_000e18);
         
         uint256 duration = 3 days;
         

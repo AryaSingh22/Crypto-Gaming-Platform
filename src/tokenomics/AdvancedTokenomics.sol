@@ -7,6 +7,10 @@ import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "../interfaces/IMonitoringSystem.sol";
 
+interface IGameTokenBurnable {
+    function burnFrom(address account, uint256 amount) external;
+}
+
 /**
  * @title AdvancedTokenomics
  * @dev Enhanced tokenomics system with dynamic fees, loyalty programs, and automated buyback
@@ -240,7 +244,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         address user,
         uint256 spentAmount,
         address gameContract
-    ) external onlyFeeManager {
+    ) external onlyFeeManager whenNotPaused {
         UserLoyalty storage loyalty = userLoyalty[user];
         
         // Update spending
@@ -314,7 +318,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Execute automated buyback and burn mechanism
      */
-    function executeBuyback() external nonReentrant {
+    function executeBuyback() external nonReentrant whenNotPaused {
         require(buybackConfig.isActive, "Buyback not active");
         require(
             block.timestamp >= buybackConfig.lastBuyback + buybackConfig.buybackFrequency,
@@ -336,14 +340,11 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
             uint256 burnAmount = (buybackAmount * buybackConfig.burnPercentage) / BASIS_POINTS;
             uint256 treasuryAmount = buybackAmount - burnAmount;
             
-            // Execute buyback
+            // Burn directly from approved treasury so totalSupply actually decreases;
+            // keep the non-burned portion in treasury instead of stranding it in this contract.
             if (burnAmount > 0) {
-                require(gameToken.transferFrom(treasury, burnAddress, burnAmount), "Burn transfer failed");
+                IGameTokenBurnable(address(gameToken)).burnFrom(treasury, burnAmount);
                 tokenMetrics.totalBurned += burnAmount;
-            }
-            
-            if (treasuryAmount > 0) {
-                require(gameToken.transferFrom(treasury, address(this), treasuryAmount), "Treasury transfer failed");
             }
             
             tokenMetrics.totalBuyback += buybackAmount;
@@ -363,7 +364,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         uint256 currentPrice = priceHistory[priceHistory.length - 1];
         uint256 averagePrice = _calculateAveragePrice();
         
-        if (averagePrice == 0) return false;
+        if (averagePrice == 0 || currentPrice >= averagePrice) return false;
         
         uint256 priceDropPercentage = ((averagePrice - currentPrice) * BASIS_POINTS) / averagePrice;
         return priceDropPercentage >= buybackConfig.triggerThreshold;
@@ -388,7 +389,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Update token price (called by price oracle or admin)
      */
-    function updateTokenPrice(uint256 newPrice) external onlyFeeManager {
+    function updateTokenPrice(uint256 newPrice) external onlyFeeManager whenNotPaused {
         priceHistory.push(newPrice);
         
         // Maintain price history length
@@ -462,6 +463,8 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         uint256 burnPercentage,
         bool isActive
     ) external onlyTokenomicsAdmin {
+        require(triggerThreshold <= BASIS_POINTS, "Invalid trigger threshold");
+        require(burnPercentage <= BASIS_POINTS, "Invalid burn percentage");
         buybackConfig = BuybackConfig({
             triggerThreshold: triggerThreshold,
             maxBuybackAmount: maxBuybackAmount,
@@ -476,9 +479,23 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
      * @dev Manual token burn (emergency function)
      */
     function emergencyBurn(uint256 amount, string memory reason) external onlyTokenomicsAdmin {
-        require(gameToken.transferFrom(treasury, burnAddress, amount), "Burn failed");
+        IGameTokenBurnable(address(gameToken)).burnFrom(treasury, amount);
         tokenMetrics.totalBurned += amount;
         emit TokensBurned(amount, reason);
+    }
+
+    /**
+     * @dev Pause non-emergency tokenomics operations
+     */
+    function pause() external onlyTokenomicsAdmin {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause tokenomics operations
+     */
+    function unpause() external onlyTokenomicsAdmin {
+        _unpause();
     }
 
     // View functions

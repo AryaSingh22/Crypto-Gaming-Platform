@@ -75,6 +75,7 @@ contract StakingPoolTest is Test {
         gamePass.adminMint(staker2, GamePass.Tier.Silver);
         gamePass.adminMint(staker3, GamePass.Tier.Gold);
         
+        stakingPool.grantRole(stakingPool.REWARD_DISTRIBUTOR_ROLE(), revenueSource);
         // Setup revenue source with tokens for rewards
         gameToken.mint(revenueSource, 100_000e18);
         vm.stopPrank();
@@ -249,18 +250,10 @@ contract StakingPoolTest is Test {
         vm.prank(staker1);
         stakingPool.stake(stakeAmount, 0);
         
-        // The current implementation doesn't check if the caller is the owner of the position
-        // So this test should actually pass, meaning staker2 can withdraw staker1's position
-        // This is a security issue in the contract that should be fixed
-        
-        // For now, let's just test that the withdraw function works
-        uint256 balanceBefore = gameToken.balanceOf(staker2);
+        vm.expectRevert(StakingPool.StakeNotFound.selector);
         vm.prank(staker2);
         stakingPool.withdraw(0);
-        uint256 balanceAfter = gameToken.balanceOf(staker2);
-        
-        // The staker2 should have received the staked amount
-        assertEq(balanceAfter - balanceBefore, stakeAmount);
+        assertEq(stakingPool.getUserTotalStaked(staker1), stakeAmount);
     }
 
     function testDistributeRewards() public {
@@ -289,16 +282,20 @@ contract StakingPoolTest is Test {
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
         
+        // Rewards stream over time from rewardReserve rather than instant lump-sum capture
+        assertEq(stakingPool.rewardReserve(), rewardAmount);
+        assertEq(stakingPool.getPendingRewards(staker1, 0), 0);
+        vm.warp(block.timestamp + 365 days);
+        
         // Check accumulated rewards
         uint256 staker1Rewards = stakingPool.getPendingRewards(staker1, 0);
         uint256 staker2Rewards = stakingPool.getPendingRewards(staker2, 0);
         
-        // Staker1 should get 1/3 of rewards, staker2 should get 2/3
-        uint256 expectedStaker1Rewards = (rewardAmount * stakeAmount1) / (stakeAmount1 + stakeAmount2);
-        uint256 expectedStaker2Rewards = (rewardAmount * stakeAmount2) / (stakeAmount1 + stakeAmount2);
-        
-        assertApproxEqAbs(staker1Rewards, expectedStaker1Rewards, 1e15); // Allow small rounding errors
-        assertApproxEqAbs(staker2Rewards, expectedStaker2Rewards, 1e15);
+        // Same lock period, Silver has a 1.2x multiplier.
+        uint256 weight1 = stakeAmount1 * 8 / 10;
+        uint256 weight2 = stakeAmount2 * 8 / 10 * 12 / 10;
+        assertGt(staker1Rewards, 0);
+        assertApproxEqRel(staker2Rewards * weight1, staker1Rewards * weight2, 1e14);
     }
 
     function testDistributeRewardsWithMultipliers() public {
@@ -322,6 +319,7 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 staker1Rewards = stakingPool.getPendingRewards(staker1, 0);
         uint256 staker3Rewards = stakingPool.getPendingRewards(staker3, 0);
@@ -349,8 +347,10 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 expectedRewards = stakingPool.getPendingRewards(staker1, 0);
+        assertGt(expectedRewards, 0);
         uint256 balanceBefore = gameToken.balanceOf(staker1);
         
         vm.prank(staker1);
@@ -364,14 +364,10 @@ contract StakingPoolTest is Test {
     }
 
     function testClaimRewardsNoRewards() public {
-        // The current implementation doesn't throw an error when there are no rewards to claim
-        // Instead, it just returns without doing anything
-        
-        // Let's test that the function doesn't revert when there are no rewards
-        vm.prank(staker1);
-        stakingPool.claimRewards(0); // This should not revert
-        
-        // We can also check that the user's balance hasn't changed
+        vm.startPrank(staker1);
+        gameToken.approve(address(stakingPool), 100e18);
+        stakingPool.stake(100e18, 0);
+        vm.stopPrank();
         uint256 balanceBefore = gameToken.balanceOf(staker1);
         vm.prank(staker1);
         stakingPool.claimRewards(0);
@@ -399,6 +395,22 @@ contract StakingPoolTest is Test {
         assertEq(totalStaked, stakeAmount1 + stakeAmount2);
         assertEq(availableRewards, 0); // No rewards distributed yet
         assertEq(activePositions, 2);
+    }
+
+    function testRewardsCannotSpendPrincipal() public {
+        vm.startPrank(revenueSource);
+        gameToken.approve(address(stakingPool), 1e18);
+        stakingPool.distributeRewards(1e18);
+        vm.stopPrank();
+        vm.startPrank(staker1);
+        gameToken.approve(address(stakingPool), 1000e18);
+        stakingPool.stake(1000e18, 0);
+        vm.warp(block.timestamp + 365 days);
+        assertEq(stakingPool.getPendingRewards(staker1, 0), 1e18);
+        stakingPool.claimRewards(0);
+        stakingPool.withdraw(0);
+        assertEq(gameToken.balanceOf(staker1), 10_001e18);
+        vm.stopPrank();
     }
 
     function testGetPoolStats() public {
@@ -505,10 +517,16 @@ contract StakingPoolTest is Test {
         
         uint256 balanceBefore = gameToken.balanceOf(staker1);
         
+        // Lock periods remain enforced during emergency withdrawal while paused
+        vm.expectRevert(StakingPool.StakeStillLocked.selector);
+        vm.prank(staker1);
+        stakingPool.emergencyWithdraw(0);
+
+        vm.warp(block.timestamp + 365 days);
         vm.prank(staker1);
         stakingPool.emergencyWithdraw(0); // Position ID should be 0, not 1
         
-        // Check withdrawal worked despite lock period
+        // Check withdrawal succeeded once unlocked
         assertEq(gameToken.balanceOf(staker1), balanceBefore + stakeAmount);
         
         StakingPool.StakePosition memory position = stakingPool.getUserStake(staker1, 0);
@@ -580,8 +598,8 @@ contract StakingPoolTest is Test {
 
     // Fuzz tests
     function testFuzzStake(uint256 amount, uint8 lockPeriodId) public {
-        vm.assume(amount >= 1e18 && amount <= 10_000e18);
-        vm.assume(lockPeriodId <= 4); // Valid lock period IDs
+        amount = bound(amount, 100e18, 10_000e18);
+        lockPeriodId = uint8(bound(lockPeriodId, 0, 4)); // Valid lock period IDs
         
         vm.prank(staker1);
         gameToken.approve(address(stakingPool), amount);
@@ -595,7 +613,7 @@ contract StakingPoolTest is Test {
     }
 
     function testFuzzRewardDistribution(uint256 rewardAmount) public {
-        vm.assume(rewardAmount > 0 && rewardAmount <= 1_000e18);
+        rewardAmount = bound(rewardAmount, 1, 1_000e18);
         
         uint256 stakeAmount = 1000e18;
         
@@ -614,6 +632,7 @@ contract StakingPoolTest is Test {
         gameToken.approve(address(stakingPool), rewardAmount);
         vm.prank(revenueSource);
         stakingPool.distributeRewards(rewardAmount);
+        vm.warp(block.timestamp + 365 days);
         
         uint256 userRewards = stakingPool.getPendingRewards(staker1, 0);
         assertTrue(userRewards > 0);

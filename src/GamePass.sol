@@ -24,6 +24,24 @@ contract GamePass is ERC721, ERC721Enumerable, ERC721URIStorage, AccessControl, 
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     /// @notice Pass tiers
+    bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
+    event TierUpgraded(uint256 indexed tokenId, Tier previous, Tier current);
+
+    function upgradeTier(uint256 id, Tier target) external onlyRole(UPGRADER_ROLE) whenNotPaused {
+        Tier previous = tokenTier[id];
+        if (!_exists(id) || target <= previous) revert InvalidTier();
+        uint256 cap = tierSupplyCap[target];
+        if (cap != 0 && tierSupply[target] >= cap) revert ExceedsTierSupplyCap();
+        --tierSupply[previous];
+        ++tierSupply[target];
+        tokenTier[id] = target;
+        emit TierUpgraded(id, previous, target);
+    }
+
+    function burnForUpgrade(uint256 id) external onlyRole(UPGRADER_ROLE) whenNotPaused {
+        _burn(id);
+    }
+
     enum Tier { Bronze, Silver, Gold }
 
     /// @notice Token counter
@@ -210,6 +228,7 @@ contract GamePass is ERC721, ERC721Enumerable, ERC721URIStorage, AccessControl, 
             uint256 tokenId = tokenOfOwnerByIndex(user, i);
             Tier tier = tokenTier[tokenId];
             if (uint8(tier) > uint8(highest)) {
+                if (tier == Tier.Gold) return tier;
                 highest = tier;
             }
         }

@@ -19,7 +19,7 @@ contract AdvancedTokenomicsTest is Test {
         vm.startPrank(admin);
         
         gameToken = new GameToken("Game Token", "GAME", 1_000_000e18, 0, admin, admin);
-        monitoringSystem = new MonitoringSystem();
+        monitoringSystem = new MonitoringSystem(admin);
         
         tokenomics = new AdvancedTokenomics(
             address(gameToken),
@@ -34,6 +34,41 @@ contract AdvancedTokenomicsTest is Test {
     function testInitialState() public view {
         assertTrue(tokenomics.hasRole(tokenomics.DEFAULT_ADMIN_ROLE(), admin));
     }
-    
-    // Add more tests as needed based on specific logic in AdvancedTokenomics
+
+    function testPauseAndUnpauseControls() public {
+        address nonAdmin = address(0x99);
+        address user = address(0x42);
+
+        vm.prank(nonAdmin);
+        vm.expectRevert("Not tokenomics admin");
+        tokenomics.pause();
+
+        vm.prank(admin);
+        tokenomics.pause();
+        assertTrue(tokenomics.paused());
+
+        vm.prank(admin);
+        vm.expectRevert("Pausable: paused");
+        tokenomics.updateTokenPrice(100);
+
+        vm.prank(admin);
+        vm.expectRevert("Pausable: paused");
+        tokenomics.recordUserActivity(user, 10e18, address(0x123));
+
+        vm.prank(admin);
+        vm.expectRevert("Pausable: paused");
+        tokenomics.executeBuyback();
+
+        vm.prank(nonAdmin);
+        vm.expectRevert("Not tokenomics admin");
+        tokenomics.unpause();
+
+        vm.prank(admin);
+        tokenomics.unpause();
+        assertFalse(tokenomics.paused());
+
+        vm.prank(admin);
+        tokenomics.updateTokenPrice(100);
+        assertEq(tokenomics.getTokenMetrics().currentPrice, 100);
+    }
 }

@@ -1,115 +1,143 @@
-'use client';
+import { useState } from 'react'
+import { Activity, Trophy } from 'lucide-react'
+import { useGame, type Event } from '@/lib/platform'
+import { fmt, short, same, tiers } from '@/lib/contracts'
 
-import React from 'react';
-
-interface Activity {
-  id: string;
-  type: 'bet' | 'win' | 'mint' | 'deposit';
-  description: string;
-  amount?: string;
-  timestamp: string;
-  status: 'completed' | 'pending' | 'failed';
+function entry(e: Event) {
+  switch (e.eventName) {
+    case 'BetPlaced':
+      return [e.args.player, 'Coin Flip', 'Placed', e.args.amount] as const
+    case 'BetSettled':
+      return [e.args.player, 'Coin Flip', e.args.won ? 'Won' : 'Lost', e.args.payout] as const
+    case 'BetCreated':
+      return [e.args.creator, 'PvP Duel', 'Opened', e.args.amount] as const
+    case 'BetCompleted':
+      return [e.args.winner, 'PvP Duel', 'Won', e.args.payout] as const
+    case 'TicketPurchased':
+      return [
+        e.args.buyer,
+        'Lottery',
+        String(e.args.tickets) + ' ticket' + (e.args.tickets === 1n ? '' : 's'),
+        e.args.cost,
+      ] as const
+    case 'PrizeClaimed':
+      return [e.args.winner, 'Lottery', 'Claimed', e.args.amount] as const
+    case 'Staked':
+      return [e.args.user, 'Staking', 'Staked', e.args.amount] as const
+    case 'RewardsClaimed':
+      return [e.args.user, 'Staking', 'Claimed', e.args.amount] as const
+    case 'Withdrawn':
+      return [e.args.user, 'Staking', 'Withdrawn', e.args.amount] as const
+    case 'PassMinted':
+      return [e.args.to, 'Game Pass', 'Minted', tiers[e.args.tier] + ' #' + e.args.tokenId] as const
+    case 'ListingCreated':
+      return [e.args.seller, 'Marketplace', 'Listed', e.args.price] as const
+    case 'ListingSold':
+      return [e.args.buyer, 'Marketplace', 'Bought', e.args.price] as const
+    case 'BidPlaced':
+      return [e.args.bidder, 'Marketplace', 'Bid', e.args.amount] as const
+  }
 }
-
-const RecentActivity: React.FC = () => {
-  // Mock data - in a real app, this would come from contract events or backend
-  const activities: Activity[] = [
-    {
-      id: '1',
-      type: 'bet',
-      description: 'CoinFlip bet placed',
-      amount: '100 GAME',
-      timestamp: '2 minutes ago',
-      status: 'pending'
-    },
-    {
-      id: '2',
-      type: 'win',
-      description: 'CoinFlip win',
-      amount: '196 GAME',
-      timestamp: '5 minutes ago',
-      status: 'completed'
-    },
-    {
-      id: '3',
-      type: 'mint',
-      description: 'Bronze Pass minted',
-      timestamp: '1 hour ago',
-      status: 'completed'
-    },
-  ];
-
-  const getIcon = (type: Activity['type']) => {
-    switch (type) {
-      case 'bet': return '🎲';
-      case 'win': return '🏆';
-      case 'mint': return '🎫';
-      case 'deposit': return '💰';
-      default: return '📝';
-    }
-  };
-
-  const getStatusColor = (status: Activity['status']) => {
-    switch (status) {
-      case 'completed': return 'text-green-400';
-      case 'pending': return 'text-yellow-400';
-      case 'failed': return 'text-red-400';
-      default: return 'text-gray-400';
-    }
-  };
-
-  const getStatusIcon = (status: Activity['status']) => {
-    switch (status) {
-      case 'completed': return '✓';
-      case 'pending': return '⏳';
-      case 'failed': return '✗';
-      default: return '?';
-    }
-  };
-
-  return (
-    <div className="card">
-      <h3 className="text-xl font-semibold mb-4">Recent Activity</h3>
-      
-      {activities.length === 0 ? (
-        <div className="text-center py-8 text-gray-500">
-          <div className="text-4xl mb-2">📭</div>
-          <p>No recent activity</p>
-          <p className="text-sm">Start playing to see your transaction history!</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {activities.map((activity) => (
-            <div key={activity.id} className="flex items-center justify-between p-3 bg-gray-700 rounded-lg">
-              <div className="flex items-center space-x-3">
-                <div className="text-xl">{getIcon(activity.type)}</div>
-                <div>
-                  <p className="text-white font-medium">{activity.description}</p>
-                  <p className="text-gray-400 text-sm">{activity.timestamp}</p>
-                </div>
-              </div>
-              
-              <div className="text-right">
-                {activity.amount && (
-                  <p className="text-white font-semibold">{activity.amount}</p>
-                )}
-                <div className={`text-sm flex items-center space-x-1 ${getStatusColor(activity.status)}`}>
-                  <span>{getStatusIcon(activity.status)}</span>
-                  <span className="capitalize">{activity.status}</span>
-                </div>
-              </div>
+export default function RecentActivity({ ranks = false }: { ranks?: boolean }) {
+  const { address, state } = useGame()
+  const [mine, setMine] = useState(false)
+  const [limit, setLimit] = useState(6)
+  const payouts = new Map(
+    state?.events.flatMap((e) =>
+      e.eventName === 'Payout' ? [[e.transactionHash, e.args.netWin] as const] : [],
+    ),
+  )
+  const rows =
+    state?.events.flatMap((e) => {
+      const row = entry(e)
+      if (!row || (mine && !same(address, row[0]))) return []
+      const [actor, game, result, amount] = row
+      const paid =
+        e.eventName === 'BetSettled' && e.args.won ? payouts.get(e.transactionHash) : undefined
+      return [
+        {
+          actor,
+          game,
+          result,
+          amount: paid ?? amount,
+          block: e.blockNumber,
+          key: e.transactionHash + '-' + e.logIndex,
+        },
+      ]
+    }) ?? []
+  if (ranks) {
+    const scores = new Map<string, bigint>()
+    for (const row of rows)
+      if (
+        (row.result === 'Won' || (row.game === 'Lottery' && row.result === 'Claimed')) &&
+        typeof row.amount === 'bigint'
+      )
+        scores.set(row.actor, (scores.get(row.actor) ?? 0n) + row.amount)
+    return (
+      <section className="panel stack">
+        <h2>
+          <Trophy />
+          Leaderboard
+        </h2>
+        <p>Game payouts and claimed lottery prizes in this Anvil session.</p>
+        {!scores.size && (
+          <p>
+            No winners yet. <a href="#coin">Play Coin Flip</a>
+          </p>
+        )}
+        {[...scores]
+          .sort((a, b) => Number(b[1] - a[1]))
+          .map(([a, v], i) => (
+            <div className="row item" key={a}>
+              <strong>
+                #{i + 1}　{short(a)}
+              </strong>
+              <b>{fmt(v)} GAME</b>
             </div>
           ))}
-        </div>
-      )}
-      
-      <div className="mt-4 pt-4 border-t border-gray-700">
-        <button className="text-blue-400 hover:text-blue-300 text-sm transition-colors duration-200">
-          View all activity →
-        </button>
+      </section>
+    )
+  }
+  return (
+    <section>
+      <div className="row heading">
+        <h2>
+          <Activity />
+          Live activity
+        </h2>
+        {address && (
+          <button className="quiet" onClick={() => setMine(!mine)}>
+            {mine ? 'Show everyone' : 'My activity'}
+          </button>
+        )}
       </div>
-    </div>
-  );
-};
-
-export default RecentActivity;
+      <div className="table">
+        <div className="tr labels">
+          <span>Player</span>
+          <span>Activity</span>
+          <span>Amount / NFT</span>
+          <span>Result</span>
+          <span>Block</span>
+        </div>
+        {rows.slice(0, limit).map(({ actor, game, result, amount, block, key }) => (
+          <div className="tr" key={key}>
+            <span className="player">
+              <i style={{ backgroundColor: actor.slice(0, 8).replace('0x', '#') }} />
+              {same(address, actor) ? 'You' : short(actor)}
+            </span>
+            <span>{game}</span>
+            <span>{typeof amount === 'string' ? amount : fmt(amount) + ' GAME'}</span>
+            <span className={result === 'Lost' ? 'loss' : ''}>{result}</span>
+            <span>#{String(block)}</span>
+          </div>
+        ))}
+        {!rows.length && <p className="empty">{state ? 'No activity yet.' : 'Waiting for Anvil…'}</p>}
+        {rows.length > limit && (
+          <button className="more" onClick={() => setLimit(limit + 10)}>
+            Show more
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}

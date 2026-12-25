@@ -5,14 +5,14 @@ import "forge-std/Test.sol";
 import "../src/PvPBetting.sol";
 import "../src/GameToken.sol";
 import "../src/GamePass.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 
 contract PvPBettingTest is Test {
     PvPBetting public pvpBetting;
     GameToken public gameToken;
     GamePass public gamePass;
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = address(0x2);
@@ -31,13 +31,13 @@ contract PvPBettingTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
         
         // Use vm.startPrank to ensure all subsequent calls use the admin address
         vm.startPrank(admin);
         
         // Create VRF subscription
-        uint64 subId = vrfCoordinator.createSubscription();
+        uint256 subId = vrfCoordinator.createSubscription();
         
         // Deploy GameToken
         gameToken = new GameToken(
@@ -275,15 +275,19 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted provider
+        // Add independent trusted provider (participants cannot submit results for their own bets)
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
+        pvpBetting.setTrustedProvider(player3, true);
         
-        // Player1 submits result (claims victory)
-        vm.prank(player1);
+        // Independent provider submits result (player1 victory)
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         
         PvPBetting.Bet memory bet = pvpBetting.getBet(1);
+        assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.WaitingResult));
+        vm.warp(bet.disputeDeadline + 1);
+        pvpBetting.finalizeResult(1);
+        bet = pvpBetting.getBet(1);
         assertEq(bet.resultHash, bytes32(uint256(1)));
         assertEq(bet.winner, player1);
         assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.Completed));
@@ -303,17 +307,19 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted providers
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(player3, true);
+        vm.prank(admin);
+        pvpBetting.setTrustedProvider(provider2, true);
         
-        // Player1 claims victory
-        vm.prank(player1);
+        // Provider 1 submits player1 victory
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         
-        // Player2 claims victory (conflicting)
-        vm.prank(player2);
+        // Provider 2 submits conflicting player2 victory
+        vm.prank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         
         PvPBetting.Bet memory bet = pvpBetting.getBet(1);
@@ -344,7 +350,7 @@ contract PvPBettingTest is Test {
         uint256[] memory randomWords = new uint256[](1);
         randomWords[0] = 0; // Heads
         
-        vrfCoordinator.fulfillRandomWords(bet.vrfRequestId, address(pvpBetting));
+        vrfCoordinator.fulfillRandomWordsWithOverride(bet.vrfRequestId, address(pvpBetting), randomWords);
         
         bet = pvpBetting.getBet(1);
         assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.Completed));
@@ -405,15 +411,17 @@ contract PvPBettingTest is Test {
         vm.prank(player2);
         pvpBetting.acceptBet(1, false);
         
-        // Add trusted provider
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(player3, true);
+        vm.prank(admin);
+        pvpBetting.setTrustedProvider(provider2, true);
         
         // Create dispute
-        vm.prank(player1);
+        vm.prank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
-        vm.prank(player2);
+        vm.prank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         
         // Admin resolves dispute
@@ -430,11 +438,11 @@ contract PvPBettingTest is Test {
         uint256 newMaxBet = 20000e18;
         
         vm.prank(admin);
-        pvpBetting.setBetLimits(newMinBet, pvpBetting.getMaxBet());
+        pvpBetting.setBetLimits(newMinBet, MAX_BET);
         assertEq(pvpBetting.getMinBet(), newMinBet);
         
         vm.prank(admin);
-        pvpBetting.setBetLimits(pvpBetting.getMinBet(), newMaxBet);
+        pvpBetting.setBetLimits(newMinBet, newMaxBet);
         assertEq(pvpBetting.getMaxBet(), newMaxBet);
     }
 
@@ -492,7 +500,7 @@ contract PvPBettingTest is Test {
             )
         );
         vm.prank(player1);
-        pvpBetting.setBetLimits(20e18, pvpBetting.maxBetAmount());
+        pvpBetting.setBetLimits(20e18, MAX_BET);
         
         // Reset prank
         vm.stopPrank();
@@ -510,17 +518,19 @@ contract PvPBettingTest is Test {
         pvpBetting.acceptBet(1, false);
         vm.stopPrank();
         
-        // Add trusted provider
+        // Add independent trusted providers
+        address provider2 = address(0x7);
         vm.prank(admin);
-        pvpBetting.setTrustedProvider(player1, true);
-        pvpBetting.setTrustedProvider(player2, true);
+        pvpBetting.setTrustedProvider(player3, true);
+        vm.prank(admin);
+        pvpBetting.setTrustedProvider(provider2, true);
         
         // Create dispute by submitting conflicting results
-        vm.startPrank(player1);
+        vm.startPrank(player3);
         pvpBetting.submitResult(1, bytes32(uint256(1)), player1);
         vm.stopPrank();
         
-        vm.startPrank(player2);
+        vm.startPrank(provider2);
         pvpBetting.submitResult(1, bytes32(uint256(2)), player2);
         vm.stopPrank();
         
@@ -553,7 +563,7 @@ contract PvPBettingTest is Test {
 
     // Fuzz tests
     function testFuzzCreateBet(uint256 betAmount) public {
-        vm.assume(betAmount >= MIN_BET && betAmount <= MAX_BET);
+        betAmount = bound(betAmount, MIN_BET, MAX_BET);
         
         vm.prank(player1);
         gameToken.approve(address(pvpBetting), betAmount);
@@ -589,7 +599,7 @@ contract PvPBettingTest is Test {
         uint256[] memory randomWords = new uint256[](1);
         randomWords[0] = randomWord;
         
-        vrfCoordinator.fulfillRandomWords(bet.vrfRequestId, address(pvpBetting));
+        vrfCoordinator.fulfillRandomWordsWithOverride(bet.vrfRequestId, address(pvpBetting), randomWords);
         
         bet = pvpBetting.getBet(1);
         assertEq(uint8(bet.status), uint8(PvPBetting.BetStatus.Completed));

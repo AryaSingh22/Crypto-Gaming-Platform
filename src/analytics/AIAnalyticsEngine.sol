@@ -48,7 +48,6 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         uint256 lastActiveTimestamp;
         mapping(ActionType => uint256) actionCounts;
         mapping(uint256 => uint256) hourlyActivity; // hour -> action count
-        uint256[] recentActionTimestamps;
         bool isBot;
         RiskLevel riskLevel;
         uint256 riskScore;
@@ -101,6 +100,21 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     
     address[] public suspiciousUsers;
     address[] public verifiedUsers;
+
+    // O(1) circular buffer for recent action timestamps (packed uint64 = 8 slots per user)
+    uint256 public constant RECENT_WINDOW_SIZE = 32;
+    mapping(address => uint64[RECENT_WINDOW_SIZE]) private _recentTimestamps;
+    mapping(address => uint256) private _recentWriteIndex;
+    mapping(address => uint256) private _recentCount;
+
+    // Real outcome/session telemetry so unset fields are not misread as suspicious
+    mapping(address => uint256) public userGamesPlayed;
+    mapping(address => uint256) public userGamesWon;
+    mapping(address => uint256) public userSessionCount;
+
+    // O(1) membership tracking for suspiciousUsers
+    mapping(address => bool) private _inSuspiciousList;
+    mapping(address => uint256) private _suspiciousIndex;
     
     // Machine learning model parameters (simplified on-chain implementation)
     struct MLModel {
@@ -191,7 +205,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         
         mlModels["fraud_detection"] = MLModel({
             weights: fraudWeights,
-            bias: 50,
+            bias: 0,
             threshold: 600,
             accuracy: 90,
             lastTraining: block.timestamp,
@@ -207,7 +221,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         ActionType actionType,
         uint256 /*value*/,
         bytes memory /*metadata*/
-    ) external onlyAIOperator {
+    ) external onlyAIOperator whenNotPaused {
         require(!isBlacklisted[user], "User is blacklisted");
         
         UserBehaviorPattern storage behavior = userBehaviors[user];
@@ -216,14 +230,12 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         behavior.actionCounts[actionType]++;
         behavior.lastActiveTimestamp = block.timestamp;
         
-        // Track recent actions for pattern analysis
-        behavior.recentActionTimestamps.push(block.timestamp);
-        if (behavior.recentActionTimestamps.length > 100) {
-            // Keep only last 100 actions
-            for (uint256 i = 0; i < 99; i++) {
-                behavior.recentActionTimestamps[i] = behavior.recentActionTimestamps[i + 1];
-            }
-            behavior.recentActionTimestamps.pop();
+        // Track recent actions in O(1) ring buffer (no array shifting)
+        uint256 writeIdx = _recentWriteIndex[user];
+        _recentTimestamps[user][writeIdx] = uint64(block.timestamp);
+        _recentWriteIndex[user] = (writeIdx + 1) % RECENT_WINDOW_SIZE;
+        if (_recentCount[user] < RECENT_WINDOW_SIZE) {
+            _recentCount[user]++;
         }
         
         // Update hourly activity
@@ -237,12 +249,39 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Record a game outcome to populate real win-rate metrics
+     */
+    function recordGameOutcome(address user, bool won) external onlyAIOperator whenNotPaused {
+        require(!isBlacklisted[user], "User is blacklisted");
+        userGamesPlayed[user]++;
+        if (won) {
+            userGamesWon[user]++;
+        }
+        userBehaviors[user].winRate = (userGamesWon[user] * 100) / userGamesPlayed[user];
+    }
+
+    /**
+     * @dev Record a session duration (in seconds) using a running average
+     */
+    function recordSessionDuration(address user, uint256 durationSeconds) external onlyAIOperator whenNotPaused {
+        require(!isBlacklisted[user], "User is blacklisted");
+        uint256 count = userSessionCount[user];
+        UserBehaviorPattern storage behavior = userBehaviors[user];
+        behavior.avgSessionDuration = ((behavior.avgSessionDuration * count) + durationSeconds) / (count + 1);
+        userSessionCount[user] = count + 1;
+    }
+
+    /**
      * @dev Analyze user behavior for bot detection and fraud patterns
      */
     function _analyzeUserBehavior(address user) internal {
         UserBehaviorPattern storage behavior = userBehaviors[user];
+
+        uint256[] memory timestamps = _readRecentTimestamps(user);
+        uint256 actionFrequency = _calculateActionFrequency(timestamps);
+        uint256 patternRegularity = _calculatePatternRegularity(timestamps);
         
-        uint256 riskScore = _calculateRiskScore(user);
+        uint256 riskScore = _calculateRiskScore(user, actionFrequency, patternRegularity);
         behavior.riskScore = riskScore;
         
         RiskLevel oldRiskLevel = behavior.riskLevel;
@@ -250,15 +289,19 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         behavior.riskLevel = newRiskLevel;
         
         // Bot detection
-        bool isBot = _detectBot(user);
+        bool isBot = _detectBot(user, actionFrequency, patternRegularity);
         if (isBot && !behavior.isBot) {
             behavior.isBot = true;
             _createFraudAlert(user, FraudType.BotActivity, RiskLevel.High, "Bot-like behavior detected");
             emit BotDetected(user, riskScore, "Automated pattern recognition");
         }
         
-        // Create fraud alerts for high-risk users
-        if (riskScore >= analyticsConfig.riskScoreThreshold && !isWhitelisted[user]) {
+        // Create fraud alerts for high-risk users without spamming duplicates
+        if (
+            riskScore >= analyticsConfig.riskScoreThreshold &&
+            !isWhitelisted[user] &&
+            !_inSuspiciousList[user]
+        ) {
             _createFraudAlert(user, FraudType.SuspiciousPatterns, newRiskLevel, "High risk score detected");
         }
         
@@ -270,26 +313,43 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Load recent timestamps from ring buffer in chronological order
+     */
+    function _readRecentTimestamps(address user) internal view returns (uint256[] memory timestamps) {
+        uint256 count = _recentCount[user];
+        timestamps = new uint256[](count);
+        if (count == 0) return timestamps;
+
+        uint256 start = count < RECENT_WINDOW_SIZE ? 0 : _recentWriteIndex[user];
+        uint64[RECENT_WINDOW_SIZE] storage buffer = _recentTimestamps[user];
+        for (uint256 i = 0; i < count; i++) {
+            timestamps[i] = uint256(buffer[(start + i) % RECENT_WINDOW_SIZE]);
+        }
+    }
+
+    /**
      * @dev Calculate risk score using ML model
      */
-    function _calculateRiskScore(address user) internal view returns (uint256) {
+    function _calculateRiskScore(
+        address user,
+        uint256 actionFrequency,
+        uint256 patternRegularity
+    ) internal view returns (uint256) {
         UserBehaviorPattern storage behavior = userBehaviors[user];
         
         if (behavior.totalActions == 0) return 0;
         
-        // Feature extraction
-        uint256 actionFrequency = _calculateActionFrequency(user);
-        uint256 patternRegularity = _calculatePatternRegularity(user);
+        // Feature extraction (normalized to 0-100)
+        uint256 freqScore = actionFrequency > 100 ? 100 : actionFrequency;
         uint256 winRateConsistency = _calculateWinRateConsistency(user);
         uint256 sessionDurationScore = _calculateSessionDurationScore(user);
-        // uint256 socialInteractionScore = _calculateSocialInteractionScore(user); // Commented out unused variable
         
         // Apply ML model weights
         MLModel storage model = mlModels["fraud_detection"];
         if (!model.isActive) return 0;
         
         uint256 weightedScore = 
-            (actionFrequency * model.weights[0]) +
+            (freqScore * model.weights[0]) +
             (patternRegularity * model.weights[1]) +
             (winRateConsistency * model.weights[2]) +
             (sessionDurationScore * model.weights[3]);
@@ -301,23 +361,29 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Detect bot behavior patterns
      */
-    function _detectBot(address user) internal view returns (bool) {
+    function _detectBot(
+        address user,
+        uint256 actionFrequency,
+        uint256 patternRegularity
+    ) internal view returns (bool) {
         UserBehaviorPattern storage behavior = userBehaviors[user];
         
         // Check action frequency
-        uint256 actionFrequency = _calculateActionFrequency(user);
         if (actionFrequency > analyticsConfig.botDetectionThreshold) {
             return true;
         }
         
         // Check pattern regularity
-        uint256 patternRegularity = _calculatePatternRegularity(user);
         if (patternRegularity > 90) { // Very regular patterns (90%+)
             return true;
         }
         
-        // Check for inhuman consistency
-        if (behavior.winRate > 95 && behavior.totalActions > 100) {
+        // Check for inhuman consistency only when sufficient game outcomes exist
+        if (
+            behavior.winRate > 95 &&
+            userGamesPlayed[user] >= analyticsConfig.minSessionsForAnalysis &&
+            behavior.totalActions > 100
+        ) {
             return true;
         }
         
@@ -327,42 +393,38 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Calculate action frequency (actions per minute)
      */
-    function _calculateActionFrequency(address user) internal view returns (uint256) {
-        UserBehaviorPattern storage behavior = userBehaviors[user];
-        if (behavior.recentActionTimestamps.length < 2) return 0;
+    function _calculateActionFrequency(uint256[] memory timestamps) internal pure returns (uint256) {
+        uint256 count = timestamps.length;
+        if (count < 2) return 0;
         
-        uint256 timeSpan = behavior.recentActionTimestamps[behavior.recentActionTimestamps.length - 1] - 
-                           behavior.recentActionTimestamps[0];
-        
+        uint256 timeSpan = timestamps[count - 1] - timestamps[0];
         if (timeSpan == 0) return 0;
         
-        return (behavior.recentActionTimestamps.length * 60) / timeSpan;
+        return (count * 60) / timeSpan;
     }
 
     /**
-     * @dev Calculate pattern regularity score
+     * @dev Calculate pattern regularity score (0 = erratic, 100 = perfectly uniform/burst)
      */
-    function _calculatePatternRegularity(address user) internal view returns (uint256) {
-        UserBehaviorPattern storage behavior = userBehaviors[user];
-        if (behavior.recentActionTimestamps.length < 10) return 0;
+    function _calculatePatternRegularity(uint256[] memory timestamps) internal pure returns (uint256) {
+        uint256 count = timestamps.length;
+        if (count < 10) return 0;
+
+        uint256 intervals = count - 1;
+        uint256 timeSpan = timestamps[count - 1] - timestamps[0];
+        if (timeSpan == 0) return 100; // All actions at identical timestamp
+
+        uint256 avgInterval = timeSpan / intervals;
+        if (avgInterval == 0) return 100; // Sub-second burst across window
         
         uint256 totalVariance = 0;
-        uint256 avgInterval = 0;
-        
-        // Calculate average interval
-        for (uint256 i = 1; i < behavior.recentActionTimestamps.length; i++) {
-            avgInterval += behavior.recentActionTimestamps[i] - behavior.recentActionTimestamps[i-1];
-        }
-        avgInterval /= (behavior.recentActionTimestamps.length - 1);
-        
-        // Calculate variance
-        for (uint256 i = 1; i < behavior.recentActionTimestamps.length; i++) {
-            uint256 interval = behavior.recentActionTimestamps[i] - behavior.recentActionTimestamps[i-1];
+        for (uint256 i = 1; i < count; i++) {
+            uint256 interval = timestamps[i] - timestamps[i - 1];
             uint256 diff = interval > avgInterval ? interval - avgInterval : avgInterval - interval;
             totalVariance += diff;
         }
         
-        uint256 variance = totalVariance / (behavior.recentActionTimestamps.length - 1);
+        uint256 variance = totalVariance / intervals;
         
         // Lower variance = higher regularity (inverted scale)
         return variance > avgInterval ? 0 : 100 - ((variance * 100) / avgInterval);
@@ -372,10 +434,10 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      * @dev Calculate win rate consistency score
      */
     function _calculateWinRateConsistency(address user) internal view returns (uint256) {
+        if (userGamesPlayed[user] < analyticsConfig.minSessionsForAnalysis) {
+            return 0; // Insufficient game outcome data
+        }
         UserBehaviorPattern storage behavior = userBehaviors[user];
-        
-        // Simplified calculation - in real implementation, this would analyze
-        // win rate variations across different time periods
         if (behavior.winRate > 80 || behavior.winRate < 20) {
             return 80; // Extreme win rates are suspicious
         }
@@ -387,9 +449,10 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      * @dev Calculate session duration score
      */
     function _calculateSessionDurationScore(address user) internal view returns (uint256) {
+        if (userSessionCount[user] == 0) {
+            return 0; // No session duration data recorded yet
+        }
         UserBehaviorPattern storage behavior = userBehaviors[user];
-        
-        // Very short or very long sessions can be suspicious
         if (behavior.avgSessionDuration < 60 || behavior.avgSessionDuration > 14400) { // < 1 min or > 4 hours
             return 60;
         }
@@ -441,8 +504,10 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
             investigator: address(0)
         });
         
-        // Add to suspicious users list if not already there
-        if (!_isInSuspiciousList(user)) {
+        // Add to suspicious users list if not already there (O(1))
+        if (!_inSuspiciousList[user]) {
+            _inSuspiciousList[user] = true;
+            _suspiciousIndex[user] = suspiciousUsers.length;
             suspiciousUsers.push(user);
         }
         
@@ -457,14 +522,14 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Generate personalized insights for user
      */
-    function generatePersonalizedInsights(address user) external onlyAIOperator returns (uint256) {
+    function generatePersonalizedInsights(address user) external onlyAIOperator whenNotPaused returns (uint256) {
         UserBehaviorPattern storage behavior = userBehaviors[user];
         require(behavior.totalActions > 0, "No behavior data");
         
         uint256 insightCount = 0;
         
-        // Game performance insights
-        if (behavior.winRate < 30) {
+        // Game performance insights (only when actual game outcomes exist)
+        if (userGamesPlayed[user] >= analyticsConfig.minSessionsForAnalysis && behavior.winRate < 30) {
             userInsights[user].push(PersonalizedInsight({
                 user: user,
                 category: "Performance",
@@ -532,12 +597,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      * @dev Check if user is in suspicious list
      */
     function _isInSuspiciousList(address user) internal view returns (bool) {
-        for (uint256 i = 0; i < suspiciousUsers.length; i++) {
-            if (suspiciousUsers[i] == user) {
-                return true;
-            }
-        }
-        return false;
+        return _inSuspiciousList[user];
     }
 
     /**
@@ -566,13 +626,18 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      * @dev Remove user from suspicious list
      */
     function _removeFromSuspiciousList(address user) internal {
-        for (uint256 i = 0; i < suspiciousUsers.length; i++) {
-            if (suspiciousUsers[i] == user) {
-                suspiciousUsers[i] = suspiciousUsers[suspiciousUsers.length - 1];
-                suspiciousUsers.pop();
-                break;
-            }
+        if (!_inSuspiciousList[user]) return;
+
+        uint256 idx = _suspiciousIndex[user];
+        uint256 lastIdx = suspiciousUsers.length - 1;
+        if (idx != lastIdx) {
+            address lastUser = suspiciousUsers[lastIdx];
+            suspiciousUsers[idx] = lastUser;
+            _suspiciousIndex[lastUser] = idx;
         }
+        suspiciousUsers.pop();
+        delete _suspiciousIndex[user];
+        _inSuspiciousList[user] = false;
     }
 
     /**
@@ -608,6 +673,20 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
      */
     function blacklistUser(address user) external onlyFraudInvestigator {
         isBlacklisted[user] = true;
+    }
+
+    /**
+     * @dev Pause telemetry ingestion and insight generation; investigation remains active
+     */
+    function pause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause telemetry ingestion and insight generation
+     */
+    function unpause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+        _unpause();
     }
 
     // View functions

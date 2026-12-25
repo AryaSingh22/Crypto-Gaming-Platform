@@ -5,8 +5,12 @@
   "main": "index.js",
   "scripts": {
     "test": "forge test",
-    "test:frontend": "npm --prefix frontend run lint && npm --prefix frontend run type-check",
-    "build:frontend": "npm --prefix frontend run build"
+    "dev": "node script/local.mjs",
+    "start": "node script/local.mjs --production",
+    "chain": "node script/local.mjs --chain-only",
+    "build": "npm --prefix frontend run build",
+    "test:rpc": "node script/verify.mjs",
+    "test:browser": "node frontend/test/browser.mjs"
   },
   "keywords": ["gamefi", "blockchain", "ethereum", "gaming"],
   "author": "GameFi Platform Team",

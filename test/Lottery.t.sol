@@ -6,14 +6,14 @@ import "../src/Lottery.sol";
 import "../src/GameToken.sol";
 import "../src/GamePass.sol";
 import "../src/PrizePool.sol";
-import "@chainlink/contracts/src/v0.8/mocks/VRFCoordinatorV2Mock.sol";
+import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
 contract LotteryTest is Test {
     Lottery public lottery;
     GameToken public gameToken;
     GamePass public gamePass;
     PrizePool public prizePool;
-    VRFCoordinatorV2Mock public vrfCoordinator;
+    VRFCoordinatorV2_5Mock public vrfCoordinator;
     
     address public admin = address(0x1);
     address public treasury = address(0x2);
@@ -21,7 +21,7 @@ contract LotteryTest is Test {
     address public player2 = address(0x4);
     address public player3 = address(0x5);
     
-    uint64 public constant SUBSCRIPTION_ID = 1;
+    uint256 public subscriptionId;
     bytes32 public constant KEY_HASH = 0x474e34a077df58807dbe9c96d3c009b23b3c6d0cce433e59bbf5b34f823bc56c;
     uint256 public constant TICKET_PRICE = 100e18;
     uint256 public constant ROUND_DURATION = 7 days;
@@ -30,9 +30,9 @@ contract LotteryTest is Test {
 
     function setUp() public {
         // Deploy VRF Mock
-        vrfCoordinator = new VRFCoordinatorV2Mock(0.1 ether, 1e9);
-        vrfCoordinator.createSubscription();
-        vrfCoordinator.fundSubscription(SUBSCRIPTION_ID, 10 ether);
+        vrfCoordinator = new VRFCoordinatorV2_5Mock(0.1 ether, 1e9, 1e18);
+        subscriptionId = vrfCoordinator.createSubscription();
+        vrfCoordinator.fundSubscription(subscriptionId, 10 ether);
         
         // Deploy GameToken
         gameToken = new GameToken(
@@ -64,7 +64,7 @@ contract LotteryTest is Test {
         // Deploy Lottery
         lottery = new Lottery(
             address(vrfCoordinator),
-            SUBSCRIPTION_ID,
+            subscriptionId,
             KEY_HASH,
             address(gameToken),
             address(prizePool),
@@ -73,9 +73,11 @@ contract LotteryTest is Test {
             TICKET_PRICE,
             admin
         );
+        vm.prank(admin);
+        lottery.acceptOwnership();
         
         // Add Lottery as VRF consumer
-        vrfCoordinator.addConsumer(SUBSCRIPTION_ID, address(lottery));
+        vrfCoordinator.addConsumer(subscriptionId, address(lottery));
         
         // Authorize Lottery in PrizePool
         vm.prank(admin);
@@ -125,7 +127,7 @@ contract LotteryTest is Test {
 
     function testBuyTickets() public {
         uint256 ticketCount = 3;
-        uint256 totalCost = TICKET_PRICE * ticketCount;
+        uint256 totalCost = TICKET_PRICE * ticketCount * 99 / 100; // Bronze
         
         vm.prank(player1);
         gameToken.approve(address(lottery), totalCost);
@@ -197,7 +199,12 @@ contract LotteryTest is Test {
         
         // Check that draw was initiated
         Lottery.LotteryRound memory round = lottery.getCurrentLottery();
-        assertTrue(round.drawn);
+        assertFalse(round.drawn);
+        assertGt(round.vrfRequestId, 0);
+        vrfCoordinator.fulfillRandomWords(round.vrfRequestId, address(lottery));
+        assertEq(lottery.currentRound(), 2);
+        (address[] memory winners,) = lottery.getRoundWinners(1);
+        assertEq(winners.length, 3);
     }
 
     function testDrawLotteryTooEarly() public {
@@ -236,15 +243,38 @@ contract LotteryTest is Test {
         vm.prank(admin);
         lottery.drawLottery();
         
-        // Mock VRF fulfillment
-        uint256[] memory randomWords = new uint256[](1);
-        randomWords[0] = 12345;
         vrfCoordinator.fulfillRandomWords(1, address(lottery));
-        
-        // Claim prize (this will fail because player1 is not a winner, but we're testing the function exists)
         vm.expectRevert(Lottery.NotWinner.selector);
+        vm.prank(player2);
+        lottery.claimPrize(1);
         vm.prank(player1);
         lottery.claimPrize(1);
+        uint256 cost = TICKET_PRICE * 99 / 100;
+        uint256 treasuryFee = (cost * 1000) / 10000;
+        assertEq(gameToken.balanceOf(player1), 10_000e18 - treasuryFee);
+        assertEq(gameToken.balanceOf(treasury), 1_000_000e18 + treasuryFee);
+        vm.expectRevert(Lottery.PrizeAlreadyClaimed.selector);
+        vm.prank(player1);
+        lottery.claimPrize(1);
+    }
+
+    function testClaimAllWinningTickets() public {
+        vm.startPrank(player3);
+        gameToken.approve(address(lottery), TICKET_PRICE * 5);
+        lottery.buyTickets(5);
+        vm.stopPrank();
+        assertEq(lottery.getCurrentLottery().totalTickets, 6);
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(admin);
+        lottery.drawLottery();
+        vrfCoordinator.fulfillRandomWords(1, address(lottery));
+        vm.prank(player3);
+        lottery.claimPrize(1);
+        uint256 cost = TICKET_PRICE * 5 * 95 / 100;
+        uint256 treasuryFee = (cost * 1000) / 10000;
+        assertEq(gameToken.balanceOf(address(lottery)), 0);
+        assertEq(gameToken.balanceOf(player3), 10_000e18 - treasuryFee);
+        assertEq(gameToken.balanceOf(treasury), 1_000_000e18 + treasuryFee);
     }
 
     function testSetTicketPrice() public {

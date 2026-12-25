@@ -381,7 +381,7 @@ contract PrizePoolTest is Test {
 
     // Fuzz tests
     function testFuzzPayout(uint256 grossWin) public {
-        vm.assume(grossWin > 0 && grossWin <= 50_000e18);
+        grossWin = bound(grossWin, 1, 50_000e18);
         
         uint256 depositAmount = 100_000e18;
         
@@ -425,7 +425,7 @@ contract PrizePoolTest is Test {
     }
 
     function testFuzzDeposit(uint256 amount) public {
-        vm.assume(amount > 0 && amount <= 50_000e18);
+        amount = bound(amount, 1, 50_000e18);
         
         vm.prank(admin);
         gameToken.mint(depositor, amount);

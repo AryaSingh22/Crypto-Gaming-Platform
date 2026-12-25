@@ -347,10 +347,10 @@ contract MonitoringSystemTest is Test {
         monitoringSystem.blacklistAddress(user1, "Test");
         assertFalse(monitoringSystem.isAddressSafe(user1));
         
-        // Whitelisted address should be safe even if blacklisted
+        // An explicit blacklist must take precedence over the whitelist
         vm.prank(security);
         monitoringSystem.whitelistAddress(user1, "Test");
-        assertTrue(monitoringSystem.isAddressSafe(user1));
+        assertFalse(monitoringSystem.isAddressSafe(user1));
         
         // High risk address should not be safe
         vm.prank(security);
@@ -573,10 +573,6 @@ contract MonitoringSystemTest is Test {
     }
     
     function testAuthorizedPause() public {
-        // Only accounts with PAUSER_ROLE should be able to pause
-        vm.prank(admin);
-        // Fixed: The pause function is internal, so we can't call it directly from tests
-        // We'll test the pause functionality through the emergency stop mechanism instead
         vm.expectEmit(false, false, false, true);
         emit EmergencyStop("Test emergency stop");
         
@@ -635,24 +631,30 @@ contract MonitoringSystemTest is Test {
         // Pause system
         vm.prank(admin);
         monitoringSystem.emergencyPause();
+        assertTrue(monitoringSystem.paused());
         
-        // Recording metrics should fail when paused
-        vm.expectRevert("Pausable: paused");
+        // Recording metrics must stay enabled while paused so monitoring never goes blind
         vm.prank(monitor);
         monitoringSystem.recordMetric(
             MonitoringSystem.MetricType.TransactionVolume,
             1000e18,
-            "Should fail"
+            "Allowed while paused"
         );
         
-        // Raising alerts should fail when paused
-        vm.expectRevert("Pausable: paused");
+        // Raising alerts (including another Emergency alert) must stay enabled while paused
         vm.prank(security);
         monitoringSystem.raiseSecurityAlert(
-            MonitoringSystem.AlertSeverity.Warning,
-            "Should fail",
+            MonitoringSystem.AlertSeverity.Emergency,
+            "Secondary emergency",
             address(0),
-            "Should fail"
+            "Allowed while paused"
         );
+        assertEq(monitoringSystem.getUnresolvedAlerts().length, 1);
+        assertTrue(monitoringSystem.paused());
+
+        // Unauthenticated event spam must revert
+        vm.prank(user1);
+        vm.expectRevert(MonitoringSystem.UnauthorizedSource.selector);
+        monitoringSystem.recordSecurityEvent("spam", 0, user2);
     }
 }

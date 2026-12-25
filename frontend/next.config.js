@@ -1,18 +1,7 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+module.exports = {
+  outputFileTracingRoot: __dirname,
   reactStrictMode: true,
-  swcMinify: true,
-  images: {
-    domains: ['api.cryptogaming.xyz'],
-  },
-  env: {
-    NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID: process.env.NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID,
-  },
-  webpack: (config) => {
-    config.resolve.fallback = { fs: false, net: false, tls: false };
-    config.externals.push('pino-pretty', 'lokijs', 'encoding');
-    return config;
-  },
+  devIndicators: false,
+  experimental: { cpus: 3 },
 }
-
-module.exports = nextConfig

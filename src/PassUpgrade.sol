@@ -7,6 +7,7 @@ import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "./GamePass.sol";
+import "./GameToken.sol";
 import "./StakingPool.sol";
 
 /**
@@ -67,6 +68,8 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         uint256 stakePositionId;
         uint256 completionTime;
         bool completed;
+        bool stakeWithdrawn;
+        bool detached;
     }
 
     /// @notice Mapping from upgrade ID to pending upgrade
@@ -80,6 +83,9 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Mapping to track if token is being upgraded
     mapping(uint256 => bool) public tokenBeingUpgraded;
+
+    /// @notice Active pending upgrade ID for a token (0 if none)
+    mapping(uint256 => uint256) public activeUpgradeForToken;
 
     /// @notice Events
     event UpgradePathAdded(
@@ -104,6 +110,19 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         address indexed user,
         uint256 indexed tokenId,
         GamePass.Tier newTier
+    );
+
+    event UpgradeDeferredCapReached(
+        uint256 indexed upgradeId,
+        address indexed user,
+        uint256 indexed tokenId,
+        GamePass.Tier targetTier
+    );
+
+    event StakeReturnedWithoutUpgrade(
+        uint256 indexed upgradeId,
+        address indexed user,
+        uint256 indexed tokenId
     );
     
     event InstantUpgrade(
@@ -172,6 +191,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      */
     function instantUpgrade(uint256 tokenId, uint256 pathId) external whenNotPaused nonReentrant {
         if (gamePass.ownerOf(tokenId) != msg.sender) revert TokenNotOwned();
+        _clearStaleUpgrade(tokenId);
         if (tokenBeingUpgraded[tokenId]) revert TokenBeingUpgraded();
         if (pathId >= upgradePathCount) revert InvalidUpgradePath();
 
@@ -181,11 +201,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         GamePass.Tier currentTier = gamePass.tierOf(tokenId);
         if (currentTier != path.fromTier) revert InvalidTier();
 
-        // Burn tokens for upgrade
-        gameToken.safeTransferFrom(msg.sender, treasury, path.cost);
-
-        // Upgrade the NFT (requires admin approval to call GamePass mint/burn)
-        // This is a simplified version - in practice, you'd need a more sophisticated upgrade mechanism
+        GameToken(address(gameToken)).burnFrom(msg.sender, path.cost);
         _executeUpgrade(tokenId, path.toTier);
 
         emit InstantUpgrade(msg.sender, tokenId, path.fromTier, path.toTier, path.cost);
@@ -198,6 +214,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      */
     function startStakeUpgrade(uint256 tokenId, uint256 pathId) external whenNotPaused nonReentrant {
         if (gamePass.ownerOf(tokenId) != msg.sender) revert TokenNotOwned();
+        _clearStaleUpgrade(tokenId);
         if (tokenBeingUpgraded[tokenId]) revert TokenBeingUpgraded();
         if (pathId >= upgradePathCount) revert InvalidUpgradePath();
 
@@ -207,29 +224,26 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         GamePass.Tier currentTier = gamePass.tierOf(tokenId);
         if (currentTier != path.fromTier) revert InvalidTier();
 
-        // Approve and stake tokens
         gameToken.safeTransferFrom(msg.sender, address(this), path.cost);
         gameToken.approve(address(stakingPool), path.cost);
-        
-        // Find appropriate lock period for upgrade duration
-        // uint256 lockPeriodId = _findLockPeriod(path.duration);
-        
-        // This would need to be called by this contract to stake on behalf of user
-        // stakingPool.stake(path.cost, lockPeriodId);
-
+        uint256 position = stakingPool.userPositionCount(address(this));
+        stakingPool.stake(path.cost, 0);
         uint256 upgradeId = nextUpgradeId++;
         
         pendingUpgrades[upgradeId] = PendingUpgrade({
             user: msg.sender,
             tokenId: tokenId,
             targetTier: path.toTier,
-            stakePositionId: 0, // Would be returned from stake call
+            stakePositionId: position,
             completionTime: block.timestamp + path.duration,
-            completed: false
+            completed: false,
+            stakeWithdrawn: false,
+            detached: false
         });
 
         userPendingUpgrades[msg.sender].push(upgradeId);
         tokenBeingUpgraded[tokenId] = true;
+        activeUpgradeForToken[tokenId] = upgradeId;
 
         emit UpgradeStarted(upgradeId, msg.sender, tokenId, path.fromTier, path.toTier, path.method);
     }
@@ -246,13 +260,39 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         if (upgrade.completed) revert UpgradeAlreadyCompleted();
         if (block.timestamp < upgrade.completionTime) revert UpgradeNotReady();
 
-        upgrade.completed = true;
-        tokenBeingUpgraded[upgrade.tokenId] = false;
+        if (!upgrade.stakeWithdrawn) {
+            upgrade.stakeWithdrawn = true;
+            uint256 balance = gameToken.balanceOf(address(this));
+            stakingPool.withdraw(upgrade.stakePositionId);
+            gameToken.safeTransfer(msg.sender, gameToken.balanceOf(address(this)) - balance);
+        }
 
-        // Execute the upgrade
-        _executeUpgrade(upgrade.tokenId, upgrade.targetTier);
+        // A transferred or burned pass must never block recovery of the stake.
+        address currentOwner;
+        try gamePass.ownerOf(upgrade.tokenId) returns (address o) {
+            currentOwner = o;
+        } catch {
+            currentOwner = address(0);
+        }
+        if (upgrade.detached || currentOwner != msg.sender) {
+            upgrade.completed = true;
+            if (!upgrade.detached) {
+                tokenBeingUpgraded[upgrade.tokenId] = false;
+                activeUpgradeForToken[upgrade.tokenId] = 0;
+            }
+            emit StakeReturnedWithoutUpgrade(upgradeId, msg.sender, upgrade.tokenId);
+            return;
+        }
 
-        emit UpgradeCompleted(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        // If the target tier cap is hit, keep the upgrade retryable once capacity opens.
+        try gamePass.upgradeTier(upgrade.tokenId, upgrade.targetTier) {
+            upgrade.completed = true;
+            tokenBeingUpgraded[upgrade.tokenId] = false;
+            activeUpgradeForToken[upgrade.tokenId] = 0;
+            emit UpgradeCompleted(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        } catch {
+            emit UpgradeDeferredCapReached(upgradeId, msg.sender, upgrade.tokenId, upgrade.targetTier);
+        }
     }
 
     /**
@@ -274,6 +314,7 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         // Verify ownership and tier of all tokens
         for (uint256 i = 0; i < tokenIds.length; i++) {
             if (gamePass.ownerOf(tokenIds[i]) != msg.sender) revert TokenNotOwned();
+            _clearStaleUpgrade(tokenIds[i]);
             if (tokenBeingUpgraded[tokenIds[i]]) revert TokenBeingUpgraded();
             
             GamePass.Tier tier = gamePass.tierOf(tokenIds[i]);
@@ -283,9 +324,9 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
         // Choose the first token to upgrade, burn the rest
         uint256 upgradeTokenId = tokenIds[0];
         
-        // Burn other tokens (this would require GamePass to have a burn function)
+        // Burning reverts on repeated IDs, including the pass to upgrade.
         for (uint256 i = 1; i < tokenIds.length; i++) {
-            // gamePass.burn(tokenIds[i]); // Would need burn function in GamePass
+            gamePass.burnForUpgrade(tokenIds[i]);
         }
 
         // Execute upgrade on the remaining token
@@ -457,16 +498,29 @@ contract PassUpgrade is AccessControl, Pausable, ReentrancyGuard {
      * @param newTier New tier
      */
     function _executeUpgrade(uint256 tokenId, GamePass.Tier newTier) internal {
-        // This is a simplified version. In practice, you'd need:
-        // 1. A burn function in GamePass
-        // 2. Ability to mint specific tiers
-        // 3. Proper metadata updates
-        
-        // For now, this would require admin intervention or
-        // GamePass contract modifications to support upgrades
-        
-        // Pseudo-code:
-        // gamePass.upgradeTier(tokenId, newTier);
+        gamePass.upgradeTier(tokenId, newTier);
+    }
+
+    /**
+     * @notice Detach a stale pending stake upgrade if the pass has been transferred or burned
+     * @dev Original staker keeps their right to recover staked tokens via completeStakeUpgrade
+     */
+    function _clearStaleUpgrade(uint256 tokenId) internal {
+        if (!tokenBeingUpgraded[tokenId]) return;
+        uint256 oldId = activeUpgradeForToken[tokenId];
+        if (oldId == 0) return;
+        PendingUpgrade storage oldUpgrade = pendingUpgrades[oldId];
+        address owner;
+        try gamePass.ownerOf(tokenId) returns (address o) {
+            owner = o;
+        } catch {
+            owner = address(0);
+        }
+        if (owner != oldUpgrade.user) {
+            oldUpgrade.detached = true;
+            tokenBeingUpgraded[tokenId] = false;
+            activeUpgradeForToken[tokenId] = 0;
+        }
     }
 
     /**

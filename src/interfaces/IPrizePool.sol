@@ -44,4 +44,10 @@ interface IPrizePool {
      * @return Whether the game is authorized
      */
     function isGameAuthorized(address game) external view returns (bool);
+
+    /**
+     * @notice Check whether the prize pool is currently paused
+     * @return Whether the contract is paused
+     */
+    function paused() external view returns (bool);
 }
