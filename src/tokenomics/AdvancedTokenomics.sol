@@ -244,7 +244,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         address user,
         uint256 spentAmount,
         address gameContract
-    ) external onlyFeeManager {
+    ) external onlyFeeManager whenNotPaused {
         UserLoyalty storage loyalty = userLoyalty[user];
         
         // Update spending
@@ -318,7 +318,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Execute automated buyback and burn mechanism
      */
-    function executeBuyback() external nonReentrant {
+    function executeBuyback() external nonReentrant whenNotPaused {
         require(buybackConfig.isActive, "Buyback not active");
         require(
             block.timestamp >= buybackConfig.lastBuyback + buybackConfig.buybackFrequency,
@@ -389,7 +389,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Update token price (called by price oracle or admin)
      */
-    function updateTokenPrice(uint256 newPrice) external onlyFeeManager {
+    function updateTokenPrice(uint256 newPrice) external onlyFeeManager whenNotPaused {
         priceHistory.push(newPrice);
         
         // Maintain price history length
@@ -482,6 +482,20 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         IGameTokenBurnable(address(gameToken)).burnFrom(treasury, amount);
         tokenMetrics.totalBurned += amount;
         emit TokensBurned(amount, reason);
+    }
+
+    /**
+     * @dev Pause non-emergency tokenomics operations
+     */
+    function pause() external onlyTokenomicsAdmin {
+        _pause();
+    }
+
+    /**
+     * @dev Unpause tokenomics operations
+     */
+    function unpause() external onlyTokenomicsAdmin {
+        _unpause();
     }
 
     // View functions

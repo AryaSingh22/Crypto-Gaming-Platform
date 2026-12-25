@@ -48,7 +48,6 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         uint256 lastActiveTimestamp;
         mapping(ActionType => uint256) actionCounts;
         mapping(uint256 => uint256) hourlyActivity; // hour -> action count
-        uint256[] recentActionTimestamps; // Legacy unused field; replaced by ring buffer below
         bool isBot;
         RiskLevel riskLevel;
         uint256 riskScore;

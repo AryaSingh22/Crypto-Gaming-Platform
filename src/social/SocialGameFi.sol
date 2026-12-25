@@ -325,9 +325,11 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         bool isPublic,
         uint256 maxMembers,
         uint256 minContribution
-    ) external payable nonReentrant whenNotPaused returns (uint256) {
+    ) external nonReentrant whenNotPaused returns (uint256) {
         require(profiles[msg.sender].owner != address(0), "Profile required");
-        require(msg.value >= poolCreationFee || gameToken.transferFrom(msg.sender, treasury, poolCreationFee), "Pool creation fee required");
+        if (poolCreationFee > 0) {
+            require(gameToken.transferFrom(msg.sender, treasury, poolCreationFee), "Pool creation fee required");
+        }
         require(bytes(name).length > 0, "Name required");
         require(targetAmount > 0, "Target amount required");
         require(duration > 0, "Duration required");

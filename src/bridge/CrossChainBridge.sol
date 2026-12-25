@@ -414,6 +414,8 @@ contract CrossChainBridge is AccessControl, Pausable, ReentrancyGuard {
         processedRequestHashes[originalRequestHash] = true;
 
         if (isNFT) {
+            // Retain transferFrom (after CEI + nonReentrant) so contract recipients lacking
+            // onERC721Received cannot revert and permanently wedge a validator-approved release.
             IERC721(tokenContract).transferFrom(address(this), user, tokenId);
         } else {
             require(IERC20(tokenContract).transfer(user, amount), "Token transfer failed");

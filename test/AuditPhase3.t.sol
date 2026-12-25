@@ -47,6 +47,32 @@ contract P3Test is Test {
         }
         assertEq(poolCreatorCount, 1);
     }
+    function test_CreateCommunityPoolERC20OnlyNoTrappedETH() public {
+        vm.prank(a); soc.createProfile("alice","","","");
+        uint256 treBefore = t.balanceOf(tre);
+        uint256 fee = soc.poolCreationFee();
+        vm.deal(a, 20 ether);
+        // Low-level call with ETH must revert because createCommunityPool is non-payable
+        vm.prank(a);
+        (bool ok, ) = address(soc).call{value: fee}(
+            abi.encodeWithSelector(
+                soc.createCommunityPool.selector,
+                "n", "d", SocialGameFi.CommunityPoolType.Gaming, 1e18, 7 days, true, 10, 0
+            )
+        );
+        assertFalse(ok, "ETH value must be rejected");
+        assertEq(address(soc).balance, 0, "no ETH trapped in SocialGameFi");
+        // ERC20 fee is collected and forwarded directly to treasury
+        uint256 id = _pool(a, 1e18, 10, true);
+        assertEq(id, 1);
+        assertEq(t.balanceOf(tre) - treBefore, fee);
+        assertEq(t.balanceOf(address(soc)), 0);
+        // Setting fee to 0 skips ERC20 transfer cleanly
+        soc.updatePoolCreationFee(0);
+        uint256 id2 = _pool(a, 1e18, 10, true);
+        assertEq(id2, 2);
+        assertEq(t.balanceOf(tre) - treBefore, fee);
+    }
     function test_PrivatePoolOpenToAnyone() public {
         vm.prank(a); soc.createProfile("alice","","","");
         uint256 id = _pool(a,10e18,10,false);
