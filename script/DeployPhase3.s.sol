@@ -145,7 +145,7 @@ contract DeployPhase3 is Script {
         _deployPhase3(config);
 
         // Configure contracts
-        _configurePhase3();
+        _configurePhase3(config);
 
         // Setup cross-chain configurations
         if (currentChainId == 1 || currentChainId == 137 || currentChainId == 42161 || currentChainId == 324) {
@@ -239,7 +239,7 @@ contract DeployPhase3 is Script {
         console.log("SocialGameFi deployed at:", address(socialGameFi));
     }
 
-    function _configurePhase3() internal {
+    function _configurePhase3(NetworkConfig memory config) internal {
         console.log("Configuring Phase 3 contracts...");
 
         // Configure governance token minting rights and DAO protocol permissions
@@ -265,7 +265,7 @@ contract DeployPhase3 is Script {
         social.grantRole(social.MODERATOR_ROLE(), msg.sender);
 
         // Grant MonitoringSystem roles matching DeployAllLocal
-        MonitoringSystem monitoring = MonitoringSystem(deployment.monitoringSystem);
+        MonitoringSystem monitoring = MonitoringSystem(config.monitoringSystem);
         monitoring.grantRole(monitoring.MONITOR_ROLE(), address(tournamentSystem));
         monitoring.grantRole(monitoring.MONITOR_ROLE(), address(social));
         monitoring.grantRole(monitoring.MONITOR_ROLE(), address(tokenomics));
@@ -365,7 +365,7 @@ contract DeployPhase3 is Script {
         
         _deployCore(testConfig);
         _deployPhase3(testConfig);
-        _configurePhase3();
+        _configurePhase3(testConfig);
         
         vm.stopBroadcast();
         

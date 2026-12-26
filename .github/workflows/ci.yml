@@ -19,6 +19,18 @@ jobs:
 
       - uses: foundry-rs/foundry-toolchain@v1
 
+      - name: Build all contracts and scripts
+        env:
+          POLYGONSCAN_API_KEY: dummy
+          ARBISCAN_API_KEY: dummy
+        run: forge build --no-lint
+
+      - name: Check deployable contract sizes
+        env:
+          POLYGONSCAN_API_KEY: dummy
+          ARBISCAN_API_KEY: dummy
+        run: forge build --skip test --skip script --sizes --no-lint
+
       - name: Run Forge tests
         env:
           POLYGONSCAN_API_KEY: dummy
@@ -45,6 +57,9 @@ jobs:
 
       - name: Lint
         run: npm --prefix frontend run lint
+
+      - name: Production build
+        run: npm --prefix frontend run build
 
   rpc-e2e:
     name: Local RPC E2E tests

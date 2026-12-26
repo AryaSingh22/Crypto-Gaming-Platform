@@ -117,14 +117,149 @@ contract CoreTest is Test {
         vm.prank(address(0xCAFE)); pvp.submitResult(1,bytes32(uint256(1)),a); vm.warp(block.timestamp+2 hours);
         uint256 s=t.balanceOf(a); pvp.finalizeResult(1); assertEq(t.balanceOf(a)-s,195e18);
     }
+    uint256 constant COINFLIP_CALLBACK_GAS_LIMIT = 400_000;
+    uint256 constant PVP_CALLBACK_GAS_LIMIT = 300_000;
+    uint256 constant LOTTERY_CALLBACK_GAS_LIMIT = 500_000;
+
+    function _coolCallbackAccounts(address player1, address player2) internal {
+        vm.cool(address(flip));
+        vm.cool(address(pvp));
+        vm.cool(address(lot));
+        vm.cool(address(pool));
+        vm.cool(address(t));
+        vm.cool(address(p));
+        vm.cool(address(vrf));
+        vm.cool(tre);
+        if (player1 != address(0)) vm.cool(player1);
+        if (player2 != address(0)) vm.cool(player2);
+    }
+
+    function _assertCallbackGas(
+        address target,
+        uint256 requestId,
+        uint256 word,
+        uint256 limit,
+        address player1,
+        address player2,
+        string memory label
+    ) internal returns (uint256 used) {
+        uint256[] memory w = new uint256[](1);
+        w[0] = word;
+        _coolCallbackAccounts(player1, player2);
+        vm.prank(address(vrf));
+        uint256 g = gasleft();
+        VRFConsumerBaseV2Plus(target).rawFulfillRandomWords(requestId, w);
+        used = g - gasleft();
+        uint256 maxAllowed = (limit * 75) / 100;
+        emit log_named_uint(string.concat(label, " callback gas"), used);
+        emit log_named_uint(string.concat(label, " 75% limit"), maxAllowed);
+        assertLe(used, maxAllowed, string.concat(label, " exceeds 75% of CALLBACK_GAS_LIMIT"));
+    }
+
+    function _resetTreasury() internal {
+        uint256 treBal = t.balanceOf(tre);
+        if (treBal > 0) {
+            vm.prank(tre);
+            t.transfer(address(0xDEAD), treBal);
+        }
+    }
+
     function test_CallbackGas() public {
-        vm.prank(a); flip.placeBet(ICoinFlip.Side.Heads,100e18); uint256 r=flip.getBet(1).requestId;
-        uint256[] memory w=new uint256[](1); w[0]=2; vm.prank(address(vrf)); uint256 g=gasleft(); flip.rawFulfillRandomWords(r,w); emit log_named_uint("coinflip win gas (limit 400000)",g-gasleft());
-        vm.prank(a); pvp.createBet(100e18,PvPBetting.BetType.CoinFlip,"",0,true); vm.prank(b); pvp.acceptBet(1,false);
-        r=pvp.getBet(1).vrfRequestId; vm.prank(address(vrf)); g=gasleft(); pvp.rawFulfillRandomWords(r,w); emit log_named_uint("pvp gas (limit 300000)",g-gasleft());
-        Lottery.PrizeDistribution memory d=Lottery.PrizeDistribution(4000,2500,1500,1000,1000); lot.setPrizeDistribution(d);
-        vm.prank(a); lot.buyTickets(10); vm.warp(block.timestamp+8 days); lot.drawLottery(); r=lot.getCurrentLottery().vrfRequestId;
-        vm.prank(address(vrf)); g=gasleft(); lot.rawFulfillRandomWords(r,w); emit log_named_uint("lottery gas (limit 500000)",g-gasleft());
+        // CoinFlip win (cold, empty treasury)
+        vm.prank(a);
+        flip.placeBet(ICoinFlip.Side.Heads, 100e18);
+        _assertCallbackGas(
+            address(flip),
+            flip.getBet(1).requestId,
+            2,
+            COINFLIP_CALLBACK_GAS_LIMIT,
+            a,
+            address(0),
+            "coinflip win"
+        );
+        assertTrue(flip.getBet(1).settled, "coinflip win settled");
+
+        // CoinFlip loss (cold)
+        vm.prank(a);
+        flip.placeBet(ICoinFlip.Side.Heads, 100e18);
+        _assertCallbackGas(
+            address(flip),
+            flip.getBet(2).requestId,
+            1,
+            COINFLIP_CALLBACK_GAS_LIMIT,
+            a,
+            address(0),
+            "coinflip loss"
+        );
+        assertTrue(flip.getBet(2).settled, "coinflip loss settled");
+
+        // CoinFlip deferred win (pool paused, cold)
+        vm.prank(a);
+        flip.placeBet(ICoinFlip.Side.Heads, 100e18);
+        pool.pause();
+        _assertCallbackGas(
+            address(flip),
+            flip.getBet(3).requestId,
+            2,
+            COINFLIP_CALLBACK_GAS_LIMIT,
+            a,
+            address(0),
+            "coinflip deferred win"
+        );
+        assertEq(flip.pendingPayouts(3), 200e18, "coinflip deferred win recorded");
+        pool.unpause();
+
+        // PvP CoinFlip win (cold, empty treasury)
+        _resetTreasury();
+        vm.prank(a);
+        pvp.createBet(100e18, PvPBetting.BetType.CoinFlip, "", 0, true);
+        vm.prank(b);
+        pvp.acceptBet(1, false);
+        _assertCallbackGas(
+            address(pvp),
+            pvp.getBet(1).vrfRequestId,
+            2,
+            PVP_CALLBACK_GAS_LIMIT,
+            a,
+            b,
+            "pvp win"
+        );
+        assertEq(uint256(pvp.getBet(1).status), uint256(PvPBetting.BetStatus.Completed), "pvp settled");
+
+        // Lottery three-winner draw with pool and treasury shares (cold, empty treasury)
+        _resetTreasury();
+        address c = address(0xC0FFEE);
+        p.adminMint(c, GamePass.Tier.Bronze);
+        t.transfer(c, 50_000e18);
+        vm.prank(c);
+        t.approve(address(lot), type(uint256).max);
+
+        Lottery.PrizeDistribution memory d = Lottery.PrizeDistribution(4000, 2500, 1500, 1000, 1000);
+        lot.setPrizeDistribution(d);
+        vm.prank(a);
+        lot.buyTickets(1);
+        vm.prank(b);
+        lot.buyTickets(1);
+        vm.prank(c);
+        lot.buyTickets(1);
+        vm.warp(block.timestamp + 8 days);
+        lot.drawLottery();
+        uint256 poolBefore = t.balanceOf(address(pool));
+        uint256 r = lot.getCurrentLottery().vrfRequestId;
+        vm.cool(c);
+        _assertCallbackGas(
+            address(lot),
+            r,
+            2,
+            LOTTERY_CALLBACK_GAS_LIMIT,
+            a,
+            b,
+            "lottery 3-winner draw"
+        );
+        (address[] memory winners, ) = lot.getRoundWinners(1);
+        assertEq(winners.length, 3, "lottery selected 3 winners");
+        assertGt(t.balanceOf(address(pool)), poolBefore, "lottery paid prize pool share");
+        assertGt(t.balanceOf(tre), 0, "lottery paid treasury share");
     }
     function test_Uint96TruncationUnreachable() public view { assertGt(uint256(type(uint96).max), t.MAX_SUPPLY()); }
 }
