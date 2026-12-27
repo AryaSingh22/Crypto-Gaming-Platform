@@ -119,7 +119,7 @@ contract CoreTest is Test {
     }
     uint256 constant COINFLIP_CALLBACK_GAS_LIMIT = 400_000;
     uint256 constant PVP_CALLBACK_GAS_LIMIT = 300_000;
-    uint256 constant LOTTERY_CALLBACK_GAS_LIMIT = 500_000;
+    uint256 constant LOTTERY_CALLBACK_GAS_LIMIT = 600_000;
 
     function _coolCallbackAccounts(address player1, address player2) internal {
         vm.cool(address(flip));

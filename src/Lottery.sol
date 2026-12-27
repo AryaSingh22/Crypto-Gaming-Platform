@@ -5,9 +5,8 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
-import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
 import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
+import "./VRFGameBase.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
 import "./ReferralSystem.sol";
@@ -17,7 +16,7 @@ import "./ReferralSystem.sol";
  * @notice Weekly lottery system with VRF-powered fair draws
  * @dev Users buy tickets with GAME tokens, winners determined by VRF randomness
  */
-contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
+contract Lottery is VRFGameBase, AccessControl, Pausable {
     using SafeERC20 for IERC20;
 
     /// @notice Role for lottery administration
@@ -35,8 +34,8 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     /// @notice VRF request confirmations
     uint16 private constant REQUEST_CONFIRMATIONS = 3;
 
-    /// @notice VRF callback gas limit
-    uint32 private constant CALLBACK_GAS_LIMIT = 500000;
+    /// @notice VRF callback gas limit (raised from 500k so worst-case 3-winner cold draws stay under 75%)
+    uint32 private constant CALLBACK_GAS_LIMIT = 600000;
 
     /// @notice Number of random words to request
     uint32 private constant NUM_WORDS = 1;
@@ -44,11 +43,11 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     /// @notice Lottery duration (1 week)
     uint256 public constant LOTTERY_DURATION = 7 days;
 
+    /// @notice Delay after round end before anyone may call drawLottery
+    uint256 public constant PERMISSIONLESS_DRAW_DELAY = 24 hours;
+
     /// @notice Maximum tickets per user per round
     uint256 public constant MAX_TICKETS_PER_USER = 100;
-
-    /// @notice Game token for ticket purchases
-    IERC20 public immutable gameToken;
 
     /// @notice Prize pool for funding prizes
     IPrizePool public immutable prizePool;
@@ -105,6 +104,15 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     /// @notice Mapping from VRF request ID to round
     mapping(uint256 => uint256) private vrfRequestToRound;
 
+    /// @notice Timestamp when each round's VRF draw was requested
+    mapping(uint256 => uint256) public drawRequestedAt;
+
+    /// @notice Whether a round was voided after an unfulfilled VRF draw timeout
+    mapping(uint256 => bool) public roundVoided;
+
+    /// @notice Tokens each user spent on tickets in each round (exact refund if voided)
+    mapping(uint256 => mapping(address => uint256)) public userSpent;
+
     /// @notice Treasury address
     address public treasury;
 
@@ -112,6 +120,8 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     event LotteryStarted(uint256 indexed round, uint256 startTime, uint256 endTime);
     event TicketPurchased(uint256 indexed round, address indexed buyer, uint256 tickets, uint256 cost);
     event LotteryDrawn(uint256 indexed round, uint256 vrfRequestId);
+    event DrawVoided(uint256 indexed round, uint256 vrfRequestId);
+    event RefundClaimed(uint256 indexed round, address indexed player, uint256 amount);
     event WinnersSelected(uint256 indexed round, address[] winners, uint256[] prizes);
     event PrizeClaimed(uint256 indexed round, address indexed winner, uint256 amount);
     event TicketPriceUpdated(uint256 newPrice);
@@ -123,7 +133,14 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     error InvalidTicketCount();
     error ExceedsMaxTickets();
     error LotteryNotEnded();
+    error UnauthorizedDraw();
     error AlreadyDrawn();
+    error RoundNotFound();
+    error RoundAlreadyVoided();
+    error DrawNotRequested();
+    error TooEarlyToVoid();
+    error RoundNotVoided();
+    error NoRefundAvailable();
     error NotWinner();
     error PrizeAlreadyClaimed();
     error InvalidPrizeDistribution();
@@ -150,10 +167,8 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
         address treasuryAddress,
         uint256 initialTicketPrice,
         address admin
-    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
+    ) VRFGameBase(vrfCoordinatorAddress, gameTokenAddress) {
         if (
-            vrfCoordinatorAddress == address(0) ||
-            gameTokenAddress == address(0) ||
             prizePoolAddress == address(0) ||
             gamePassAddress == address(0) ||
             treasuryAddress == address(0) ||
@@ -162,7 +177,6 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
 
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
-        gameToken = IERC20(gameTokenAddress);
         prizePool = IPrizePool(prizePoolAddress);
         gamePass = GamePass(gamePassAddress);
         treasury = treasuryAddress;
@@ -212,6 +226,7 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
         
         gameToken.safeTransferFrom(msg.sender, address(this), totalCost);
         userTickets[currentRound][msg.sender] = userCurrentTickets + ticketCount;
+        userSpent[currentRound][msg.sender] += totalCost;
         address[] storage owners = ticketOwners[currentRound];
         for (uint256 i; i < entries; ++i) owners.push(msg.sender);
         round.totalTickets += entries;
@@ -232,13 +247,19 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     }
 
     /**
-     * @notice Draw lottery winners (admin only)
+     * @notice Draw lottery winners (admin at round end, anyone 24 hours later)
      */
-    function drawLottery() external onlyRole(LOTTERY_ADMIN_ROLE) {
+    function drawLottery() external {
         LotteryRound storage round = lotteryRounds[currentRound];
         
         if (block.timestamp < round.endTime) revert LotteryNotEnded();
-        if (round.drawn || round.vrfRequestId != 0) revert AlreadyDrawn();
+        if (
+            !hasRole(LOTTERY_ADMIN_ROLE, msg.sender) &&
+            block.timestamp < round.endTime + PERMISSIONLESS_DRAW_DELAY
+        ) {
+            revert UnauthorizedDraw();
+        }
+        if (round.drawn || round.vrfRequestId != 0 || roundVoided[currentRound]) revert AlreadyDrawn();
         if (round.totalTickets == 0) {
             // No tickets sold, start new round
             _startNewLottery();
@@ -261,8 +282,45 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
 
         round.vrfRequestId = requestId;
         vrfRequestToRound[requestId] = currentRound;
+        drawRequestedAt[currentRound] = block.timestamp;
+        _recordVRFRequest(requestId);
 
         emit LotteryDrawn(currentRound, requestId);
+    }
+
+    /**
+     * @notice Void a stuck draw after VRF_REFUND_DELAY and start a new round
+     * @dev Callable by anyone and works while paused; players reclaim exact spend via claimRefund
+     * @param roundId Round whose draw request is unfulfilled
+     */
+    function voidDraw(uint256 roundId) external {
+        LotteryRound storage round = lotteryRounds[roundId];
+        if (round.startTime == 0) revert RoundNotFound();
+        if (roundVoided[roundId]) revert RoundAlreadyVoided();
+        if (round.drawn) revert AlreadyDrawn();
+        if (round.vrfRequestId == 0) revert DrawNotRequested();
+        if (block.timestamp < drawRequestedAt[roundId] + VRF_REFUND_DELAY) revert TooEarlyToVoid();
+
+        roundVoided[roundId] = true;
+        emit DrawVoided(roundId, round.vrfRequestId);
+
+        _startNewLottery();
+    }
+
+    /**
+     * @notice Claim exact ticket spend refunded from a voided round
+     * @dev Works while paused
+     * @param roundId Voided round ID
+     */
+    function claimRefund(uint256 roundId) external nonReentrant {
+        if (!roundVoided[roundId]) revert RoundNotVoided();
+        uint256 refundAmount = userSpent[roundId][msg.sender];
+        if (refundAmount == 0) revert NoRefundAvailable();
+
+        userSpent[roundId][msg.sender] = 0;
+        gameToken.safeTransfer(msg.sender, refundAmount);
+
+        emit RefundClaimed(roundId, msg.sender, refundAmount);
     }
 
     /**
@@ -271,10 +329,13 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
      * @param randomWords Random words from VRF
      */
     function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
+        if (!_isExpectedCoordinator(requestId)) return; // Wrong or unknown coordinator
+
         uint256 roundId = vrfRequestToRound[requestId];
+        if (roundId == 0) return; // Unknown request ID
+
         LotteryRound storage round = lotteryRounds[roundId];
-        
-        if (round.drawn) return; // Already processed
+        if (roundVoided[roundId] || round.drawn) return; // Voided or already processed
 
         uint256 randomWord = randomWords[0];
         _selectWinners(roundId, randomWord);
@@ -396,6 +457,22 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
     }
 
     /**
+     * @notice Check whether a round's draw can be voided
+     * @param roundId Round ID to check
+     * @return Whether voidDraw(roundId) is currently eligible
+     */
+    function canVoidDraw(uint256 roundId) external view returns (bool) {
+        LotteryRound storage round = lotteryRounds[roundId];
+        return (
+            round.startTime != 0 &&
+            !roundVoided[roundId] &&
+            !round.drawn &&
+            round.vrfRequestId != 0 &&
+            block.timestamp >= drawRequestedAt[roundId] + VRF_REFUND_DELAY
+        );
+    }
+
+    /**
      * @notice Start new lottery round
      */
     function _startNewLottery() internal {
@@ -455,11 +532,11 @@ contract Lottery is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGu
         // Unfilled places and rounding dust go to first place.
         round.winnerPrizes[0] += round.prizeAmount - allocated - prizePoolShare - treasuryShare;
         if (prizePoolShare > 0) {
-            gameToken.safeTransfer(address(prizePool), prizePoolShare);
+            _tryTransferOrOwe(address(prizePool), prizePoolShare);
         }
         
         if (treasuryShare > 0) {
-            gameToken.safeTransfer(treasury, treasuryShare);
+            _tryTransferOrOwe(treasury, treasuryShare);
         }
         
         emit WinnersSelected(roundId, round.winners, round.winnerPrizes);

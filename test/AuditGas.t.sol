@@ -107,4 +107,83 @@ contract GasTest is CoreTest {
         assertGt(t.balanceOf(address(pool)), poolBefore, "lottery paid prize pool share");
         assertGt(t.balanceOf(tre), 0, "lottery paid treasury share");
     }
+
+    function test_Gas_LotteryWorstCases() public {
+        address c = address(0xC0FFEE);
+        p.adminMint(c, GamePass.Tier.Bronze);
+        t.transfer(c, 50_000e18);
+        vm.prank(c);
+        t.approve(address(lot), type(uint256).max);
+        lot.setPrizeDistribution(Lottery.PrizeDistribution(4000, 2500, 1500, 1000, 1000));
+
+        // Case 1: 3-winner draw with empty treasury AND empty prize pool (worst transfer path)
+        _resetTreasury();
+        PrizePool emptyPool = new PrizePool(address(t), tre, 200, address(this));
+        Lottery emptyPoolLot = new Lottery(
+            address(vrf),
+            lot.subscriptionId(),
+            bytes32("k"),
+            address(t),
+            address(emptyPool),
+            address(p),
+            tre,
+            50e18,
+            address(this)
+        );
+        vrf.addConsumer(lot.subscriptionId(), address(emptyPoolLot));
+        emptyPoolLot.setPrizeDistribution(Lottery.PrizeDistribution(4000, 2500, 1500, 1000, 1000));
+        vm.prank(a);
+        t.approve(address(emptyPoolLot), type(uint256).max);
+        vm.prank(b);
+        t.approve(address(emptyPoolLot), type(uint256).max);
+        vm.prank(c);
+        t.approve(address(emptyPoolLot), type(uint256).max);
+        vm.prank(a);
+        emptyPoolLot.buyTickets(1);
+        vm.prank(b);
+        emptyPoolLot.buyTickets(1);
+        vm.prank(c);
+        emptyPoolLot.buyTickets(1);
+        vm.warp(block.timestamp + 8 days);
+        emptyPoolLot.drawLottery();
+        vm.cool(address(emptyPoolLot));
+        vm.cool(address(emptyPool));
+        vm.cool(c);
+        _assertCallbackGas(
+            address(emptyPoolLot),
+            emptyPoolLot.getCurrentLottery().vrfRequestId,
+            2,
+            LOTTERY_CALLBACK_GAS_LIMIT,
+            a,
+            b,
+            "lottery 3-winner empty pool+treasury cold"
+        );
+        assertGt(t.balanceOf(address(emptyPool)), 0, "empty pool paid");
+        assertGt(t.balanceOf(tre), 0, "empty treasury paid");
+
+        // Case 2: 3-winner draw with token paused (both pool and treasury shares recorded as owed)
+        lot.drawLottery(); // advance past expired empty round 1 so round 2 is live
+        vm.prank(a);
+        lot.buyTickets(1);
+        vm.prank(b);
+        lot.buyTickets(1);
+        vm.prank(c);
+        lot.buyTickets(1);
+        vm.warp(block.timestamp + 8 days);
+        lot.drawLottery();
+        t.pause();
+        vm.cool(c);
+        _assertCallbackGas(
+            address(lot),
+            lot.getCurrentLottery().vrfRequestId,
+            2,
+            LOTTERY_CALLBACK_GAS_LIMIT,
+            a,
+            b,
+            "lottery 3-winner token paused (owed x2) cold"
+        );
+        t.unpause();
+        assertGt(lot.owed(address(pool)), 0, "pool share owed");
+        assertGt(lot.owed(tre), 0, "treasury share owed");
+    }
 }
