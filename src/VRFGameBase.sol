@@ -105,7 +105,7 @@ abstract contract VRFGameBase is VRFConsumerBaseV2Plus, ReentrancyGuard {
         bool returnedTrue = data.length == 0;
         if (data.length == 32) {
             bytes32 word;
-            assembly {
+            assembly ("memory-safe") {
                 word := mload(add(data, 32))
             }
             returnedTrue = (word == bytes32(uint256(1)));

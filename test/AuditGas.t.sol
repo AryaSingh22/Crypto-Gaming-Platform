@@ -186,4 +186,29 @@ contract GasTest is CoreTest {
         assertGt(lot.owed(address(pool)), 0, "pool share owed");
         assertGt(lot.owed(tre), 0, "treasury share owed");
     }
+
+    function test_Gas_PvPWorstCases() public {
+        // Case 1: CoinFlip win with token paused (both winner payout and treasury fee recorded as owed)
+        vm.prank(a);
+        pvp.createBet(100e18, PvPBetting.BetType.CoinFlip, "", 0, true);
+        vm.prank(b);
+        pvp.acceptBet(1, false);
+        uint256 req1 = pvp.getBet(1).vrfRequestId;
+
+        t.pause();
+        _assertCallbackGas(
+            address(pvp),
+            req1,
+            2,
+            PVP_CALLBACK_GAS_LIMIT,
+            a,
+            b,
+            "pvp win token paused (owed x2) cold"
+        );
+        t.unpause();
+
+        assertEq(uint256(pvp.getBet(1).status), uint256(PvPBetting.BetStatus.Completed), "pvp paused win settled");
+        assertEq(pvp.owed(a), 195e18, "winner payout owed");
+        assertEq(pvp.owed(tre), 5e18, "treasury fee owed");
+    }
 }

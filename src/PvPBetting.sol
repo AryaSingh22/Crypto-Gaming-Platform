@@ -5,9 +5,8 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
-import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
 import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
+import "./VRFGameBase.sol";
 import "./GamePass.sol";
 
 /**
@@ -15,7 +14,7 @@ import "./GamePass.sol";
  * @notice Peer-to-peer betting system where users can create and accept bets
  * @dev Uses escrow system and VRF for fair outcomes in skill-agnostic bets
  */
-contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
+contract PvPBetting is VRFGameBase, AccessControl, Pausable {
     using SafeERC20 for IERC20;
 
     /// @notice Role for betting administration
@@ -45,8 +44,11 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     /// @notice Dispute resolution time (1 hour)
     uint256 public constant DISPUTE_WINDOW = 1 hours;
 
-    /// @notice Game token
-    IERC20 public immutable gameToken;
+    /// @notice Time after acceptance before a skill/custom bet without a result can be refunded
+    uint256 public constant RESULT_TIMEOUT = 7 days;
+
+    /// @notice Time after a dispute begins before an unresolved dispute can be refunded
+    uint256 public constant DISPUTE_RESOLUTION_TIMEOUT = 30 days;
 
     /// @notice Game pass contract
     GamePass public immutable gamePass;
@@ -109,6 +111,12 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     /// @notice Mapping from VRF request to bet ID
     mapping(uint256 => uint256) private vrfRequestToBet;
 
+    /// @notice Timestamp when each bet was accepted (also the VRF request timestamp for CoinFlip)
+    mapping(uint256 => uint256) public betAcceptedAt;
+
+    /// @notice Timestamp when each bet entered the Disputed state
+    mapping(uint256 => uint256) public betDisputedAt;
+
     /// @notice Mapping from user to active bet count
     mapping(address => uint256) public userActiveBets;
 
@@ -130,6 +138,12 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     event BetAccepted(uint256 indexed betId, address indexed opponent);
     event BetCompleted(uint256 indexed betId, address indexed winner, uint256 payout);
     event BetCancelled(uint256 indexed betId, address indexed canceller);
+    event BetRefunded(
+        uint256 indexed betId,
+        address indexed creator,
+        address indexed opponent,
+        uint256 amountPerPlayer
+    );
     event BetDisputed(uint256 indexed betId, address indexed disputer);
     event ResultSubmitted(uint256 indexed betId, bytes32 resultHash, address provider);
     event PlatformFeeUpdated(uint16 newFeeBps);
@@ -150,6 +164,10 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
     error ParticipantCannotSubmitResult();
     error TooManyActiveBets();
     error InsufficientFunds();
+    error TooEarlyToRefund();
+    error BetNotRefundable();
+    error ResultDeadlinePassed();
+    error DisputeResolutionDeadlinePassed();
 
     /**
      * @notice Constructor
@@ -173,7 +191,7 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         uint256 minBetAmount_,
         uint256 maxBetAmount_,
         address admin
-    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
+    ) VRFGameBase(vrfCoordinatorAddress, gameTokenAddress) {
         if (
             vrfCoordinatorAddress == address(0) ||
             gameTokenAddress == address(0) ||
@@ -184,7 +202,6 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
 
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
-        gameToken = IERC20(gameTokenAddress);
         gamePass = GamePass(gamePassAddress);
         treasury = treasuryAddress;
 
@@ -278,6 +295,7 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         bet.opponent = msg.sender;
         bet.opponentSide = opponentSide;  // Store opponent's side choice
         bet.status = BetStatus.Accepted;
+        betAcceptedAt[betId] = block.timestamp;
         userActiveBets[msg.sender]++;
 
         emit BetAccepted(betId, msg.sender);
@@ -341,9 +359,13 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
             if (block.timestamp > bet.disputeDeadline) revert DisputeWindowClosed();
             if (winner != bet.winner || resultHash != bet.resultHash) {
                 bet.status = BetStatus.Disputed;
+                betDisputedAt[betId] = block.timestamp;
                 emit BetDisputed(betId, msg.sender);
             }
             return;
+        }
+        if (block.timestamp >= betAcceptedAt[betId] + RESULT_TIMEOUT) {
+            revert ResultDeadlinePassed();
         }
         bet.disputeDeadline = block.timestamp + DISPUTE_WINDOW;
         bet.resultHash = resultHash;
@@ -373,6 +395,7 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         if (block.timestamp > bet.disputeDeadline) revert DisputeWindowClosed();
 
         bet.status = BetStatus.Disputed;
+        betDisputedAt[betId] = block.timestamp;
 
         emit BetDisputed(betId, msg.sender);
     }
@@ -384,12 +407,16 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
      */
     function resolveDispute(uint256 betId, address winner) 
         external 
-        onlyRole(BETTING_ADMIN_ROLE) 
+        onlyRole(BETTING_ADMIN_ROLE)
+        nonReentrant
     {
         Bet storage bet = bets[betId];
         
         if (bet.creator == address(0)) revert BetNotFound();
         if (bet.status != BetStatus.Disputed) revert BetNotAccepted();
+        if (block.timestamp >= betDisputedAt[betId] + DISPUTE_RESOLUTION_TIMEOUT) {
+            revert DisputeResolutionDeadlinePassed();
+        }
         if (winner != bet.creator && winner != bet.opponent && winner != address(0)) {
             revert NotBetParticipant();
         }
@@ -398,6 +425,45 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
         bet.status = BetStatus.Completed;
 
         _distributePayout(betId);
+    }
+
+    /**
+     * @notice Refund both players in full with no fee once an unfulfilled or stalled bet expires
+     * @dev Callable by anyone and works while paused; uses try-else-owe so one reverting transfer
+     *      or a paused token never blocks cancellation or the other player's refund.
+     *      Bets with an undisputed result are settled via finalizeResult and are never refundable.
+     * @param betId Bet ID to refund
+     */
+    function refundExpiredBet(uint256 betId) external nonReentrant {
+        Bet storage bet = bets[betId];
+
+        if (bet.creator == address(0)) revert BetNotFound();
+
+        (bool refundable, uint256 deadline) = _refundDeadline(bet, betId);
+        if (!refundable) revert BetNotRefundable();
+        if (block.timestamp < deadline) revert TooEarlyToRefund();
+
+        bet.status = BetStatus.Cancelled;
+        userActiveBets[bet.creator]--;
+        userActiveBets[bet.opponent]--;
+
+        _tryTransferOrOwe(bet.creator, bet.amount);
+        _tryTransferOrOwe(bet.opponent, bet.amount);
+
+        emit BetRefunded(betId, bet.creator, bet.opponent, bet.amount);
+    }
+
+    /**
+     * @notice Check whether a bet is currently eligible for a full, fee-free refund
+     * @param betId Bet ID to check
+     * @return True if refundExpiredBet(betId) can succeed right now
+     */
+    function canRefundBet(uint256 betId) external view returns (bool) {
+        Bet storage bet = bets[betId];
+        if (bet.creator == address(0)) return false;
+
+        (bool refundable, uint256 deadline) = _refundDeadline(bet, betId);
+        return refundable && block.timestamp >= deadline;
     }
 
     /**
@@ -525,9 +591,33 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
             })
         );
 
+        _recordVRFRequest(requestId);
         bets[betId].vrfRequestId = requestId;
         bets[betId].status = BetStatus.WaitingResult;
         vrfRequestToBet[requestId] = betId;
+    }
+
+    /**
+     * @notice Return whether a bet can enter refund flow and the timestamp when refunds open
+     */
+    function _refundDeadline(
+        Bet storage bet,
+        uint256 betId
+    ) internal view returns (bool refundable, uint256 deadline) {
+        if (bet.betType == BetType.CoinFlip) {
+            if (bet.status == BetStatus.WaitingResult && bet.vrfRequestId != 0) {
+                return (true, betAcceptedAt[betId] + VRF_REFUND_DELAY);
+            }
+            return (false, 0);
+        }
+
+        if (bet.status == BetStatus.WaitingResult && bet.resultHash == bytes32(0)) {
+            return (true, betAcceptedAt[betId] + RESULT_TIMEOUT);
+        }
+        if (bet.status == BetStatus.Disputed) {
+            return (true, betDisputedAt[betId] + DISPUTE_RESOLUTION_TIMEOUT);
+        }
+        return (false, 0);
     }
 
     /**
@@ -536,10 +626,15 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
      * @param randomWords Random words
      */
     function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
+        if (!_isExpectedCoordinator(requestId)) return;
+
         uint256 betId = vrfRequestToBet[requestId];
+        if (betId == 0) return;
+
         Bet storage bet = bets[betId];
-        
+
         if (bet.status != BetStatus.WaitingResult) return;
+        if (bet.betType != BetType.CoinFlip) return;
 
         uint256 randomWord = randomWords[0];
         bool outcome = (randomWord % 2) == 0; // 0 = heads, 1 = tails
@@ -580,16 +675,16 @@ contract PvPBetting is VRFConsumerBaseV2Plus, AccessControl, Pausable, Reentranc
             uint256 refund = bet.amount - feePerPlayer;
             feeToTreasury = feePerPlayer * 2;
             payout = refund * 2;
-            gameToken.safeTransfer(bet.creator, refund);
-            gameToken.safeTransfer(bet.opponent, refund);
+            _tryTransferOrOwe(bet.creator, refund);
+            _tryTransferOrOwe(bet.opponent, refund);
         } else {
             // Winner takes all minus platform fee
-            gameToken.safeTransfer(bet.winner, payout);
+            _tryTransferOrOwe(bet.winner, payout);
         }
 
         // Transfer platform fee
         if (feeToTreasury > 0) {
-            gameToken.safeTransfer(treasury, feeToTreasury);
+            _tryTransferOrOwe(treasury, feeToTreasury);
         }
 
         emit BetCompleted(betId, bet.winner, payout);
