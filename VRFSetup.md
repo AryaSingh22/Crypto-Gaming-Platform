@@ -163,7 +163,7 @@ forge test --match-test testCoinFlipVRF -vv
 
 3. **Contract Security**
    - The CoinFlip contract includes timeout mechanisms for failed VRF requests
-   - Players can cancel bets if VRF doesn't respond within 200 blocks
+   - Players can cancel bets if VRF doesn't respond within 48 hours
    - Emergency pause functionality is available for admin
 
 ## Support

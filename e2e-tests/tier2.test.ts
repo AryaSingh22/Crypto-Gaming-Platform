@@ -166,7 +166,7 @@ export async function runTier2Tests() {
     );
   });
 
-  await runTest('CF-2-5: User attempts to cancel a bet before the blocks deadline has passed (fails), and succeeds after the deadline', async () => {
+  await runTest('CF-2-5: User attempts to cancel a bet before the 48-hour deadline has passed (fails), and succeeds after the deadline', async () => {
     const betAmount = 10n * 10n**18n;
     const nextId = await cP1.coinFlip.read.nextBetId();
     
@@ -178,12 +178,19 @@ export async function runTier2Tests() {
       cP1.coinFlip.write.cancelUnfulfilled([nextId]),
       'TooEarlyToCancel'
     );
-    
-    // Mine 201 blocks
+
+    // Mining past the old 200-block window without waiting 48 hours must still fail
     await publicClient.request({
       method: 'anvil_mine',
       params: ['0xc9']
     } as any);
+    await assertRevert(
+      cP1.coinFlip.write.cancelUnfulfilled([nextId]),
+      'TooEarlyToCancel'
+    );
+    
+    // Advance 48 hours
+    await advanceTime(48 * 3600);
     
     // Cancel should now succeed
     let txCancel = await cP1.coinFlip.write.cancelUnfulfilled([nextId]);

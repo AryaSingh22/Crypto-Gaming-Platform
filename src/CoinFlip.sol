@@ -5,9 +5,8 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
-import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
-import "@chainlink/contracts/src/v0.8/vrf/dev/VRFConsumerBaseV2Plus.sol";
 import "@chainlink/contracts/src/v0.8/vrf/dev/libraries/VRFV2PlusClient.sol";
+import "./VRFGameBase.sol";
 import "./interfaces/ICoinFlip.sol";
 import "./interfaces/IPrizePool.sol";
 import "./GamePass.sol";
@@ -17,7 +16,7 @@ import "./GamePass.sol";
  * @notice Provably fair coin flip game using Chainlink VRF
  * @dev Players bet on heads or tails, outcomes determined by VRF randomness
  */
-contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, ReentrancyGuard {
+contract CoinFlip is ICoinFlip, VRFGameBase, AccessControl, Pausable {
     using SafeERC20 for IERC20;
 
     /// @notice Role for pausing the contract
@@ -41,14 +40,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     /// @notice Number of random words to request
     uint32 private constant NUM_WORDS = 1;
 
-    /// @notice Timeout blocks for bet cancellation
-    uint256 public constant TIMEOUT_BLOCKS = 200;
-
     /// @notice Prize pool contract
     IPrizePool public immutable prizePool;
-
-    /// @notice Game token
-    IERC20 public immutable gameToken;
 
     /// @notice Game pass contract for access control
     GamePass public immutable gamePass;
@@ -76,6 +69,9 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
 
     /// @notice Mapping from bet ID to bet data
     mapping(uint256 => Bet) public bets;
+
+    /// @notice Timestamp when each bet was placed (used for VRF_REFUND_DELAY)
+    mapping(uint256 => uint256) public betPlacedAt;
 
     /// @notice Player bet history
     mapping(address => uint256[]) public playerBets;
@@ -138,11 +134,9 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
         uint256 minBetAmount,
         uint256 maxBetAmount,
         address admin
-    ) VRFConsumerBaseV2Plus(vrfCoordinatorAddress) {
+    ) VRFGameBase(vrfCoordinatorAddress, gameTokenAddress) {
         if (
-            vrfCoordinatorAddress == address(0) ||
             prizePoolAddress == address(0) ||
-            gameTokenAddress == address(0) ||
             gamePassAddress == address(0) ||
             admin == address(0)
         ) revert ZeroAddress();
@@ -154,7 +148,6 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
         subscriptionId = subscriptionId_;
         keyHash = keyHash_;
         prizePool = IPrizePool(prizePoolAddress);
-        gameToken = IERC20(gameTokenAddress);
         gamePass = GamePass(gamePassAddress);
         minBet = minBetAmount;
         maxBet = maxBetAmount;
@@ -220,8 +213,10 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
             requestId: requestId
         });
 
-        // Map request ID to bet ID
+        // Map request ID to bet ID and record timestamp and coordinator
         requestIdToBetId[requestId] = betId;
+        betPlacedAt[betId] = block.timestamp;
+        _recordVRFRequest(requestId);
 
         // Update exposure and stats
         totalOpenExposure += potentialPayout;
@@ -238,6 +233,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
      * @param randomWords Array of random words
      */
     function fulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) internal override {
+        if (!_isExpectedCoordinator(requestId)) return; // Wrong or unknown coordinator
+
         uint256 betId = requestIdToBetId[requestId];
         if (betId == 0) return; // Invalid request ID
 
@@ -277,7 +274,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
             // Note: PrizePool routes the house fee to treasury, keeping the pool EV-zero by design.
             try prizePool.payout(bet.player, payout) {
                 if (remainingAmount > 0) {
-                    gameToken.safeTransfer(address(prizePool), remainingAmount);
+                    _tryTransferOrOwe(address(prizePool), remainingAmount);
                 }
             } catch {
                 pendingPayouts[betId] = payout;
@@ -285,8 +282,8 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
                 emit PayoutDeferred(betId, bet.player, payout);
             }
         } else if (remainingAmount > 0) {
-            // Return losing bet stake to prize pool
-            gameToken.safeTransfer(address(prizePool), remainingAmount);
+            // Return losing bet stake to prize pool, or record as owed if transfer fails
+            _tryTransferOrOwe(address(prizePool), remainingAmount);
         }
 
         emit BetSettled(betId, bet.player, won, payout, randomWord);
@@ -326,7 +323,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
         if (bet.player != msg.sender && !hasRole(GAME_ADMIN_ROLE, msg.sender)) {
             revert NotBetOwner();
         }
-        if (block.number < bet.blockNumber + TIMEOUT_BLOCKS) revert TooEarlyToCancel();
+        if (block.timestamp < betPlacedAt[betId] + VRF_REFUND_DELAY) revert TooEarlyToCancel();
 
         // Calculate refund amount
         uint256 refundAmount = uint256(bet.amount);
@@ -386,7 +383,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
     function emergencyWithdraw(address to, uint256 amount) external onlyRole(DEFAULT_ADMIN_ROLE) whenPaused {
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
-        uint256 reserved = totalPendingPayouts / 2;
+        uint256 reserved = (totalOpenExposure / 2) + (totalPendingPayouts / 2) + totalOwed;
         uint256 available = gameToken.balanceOf(address(this));
         if (available < reserved || amount > available - reserved) revert InsufficientVaultBalance();
 
@@ -480,7 +477,7 @@ contract CoinFlip is ICoinFlip, VRFConsumerBaseV2Plus, AccessControl, Pausable, 
      */
     function canCancelBet(uint256 betId) external view returns (bool) {
         Bet memory bet = bets[betId];
-        return !bet.settled && block.number >= bet.blockNumber + TIMEOUT_BLOCKS;
+        return bet.player != address(0) && !bet.settled && block.timestamp >= betPlacedAt[betId] + VRF_REFUND_DELAY;
     }
 
     /**

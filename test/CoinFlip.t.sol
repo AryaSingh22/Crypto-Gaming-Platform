@@ -302,8 +302,13 @@ contract CoinFlipTest is Test {
         vm.prank(player1);
         coinFlip.cancelUnfulfilled(1);
         
-        // Move forward enough blocks
-        vm.roll(block.number + 201);
+        // Move forward 48 hours (just before must still revert)
+        vm.warp(block.timestamp + 48 hours - 1);
+        vm.expectRevert(CoinFlip.TooEarlyToCancel.selector);
+        vm.prank(player1);
+        coinFlip.cancelUnfulfilled(1);
+
+        vm.warp(block.timestamp + 1);
         
         uint256 playerBalanceBefore = gameToken.balanceOf(player1);
         
@@ -331,7 +336,7 @@ contract CoinFlipTest is Test {
         vm.prank(player1);
         coinFlip.placeBet(ICoinFlip.Side.Heads, betAmount);
         
-        vm.roll(block.number + 201);
+        vm.warp(block.timestamp + 48 hours);
         
         vm.expectRevert(CoinFlip.NotBetOwner.selector);
         vm.prank(player2);
@@ -347,7 +352,7 @@ contract CoinFlipTest is Test {
         vm.prank(player1);
         coinFlip.placeBet(ICoinFlip.Side.Heads, betAmount);
         
-        vm.roll(block.number + 201);
+        vm.warp(block.timestamp + 48 hours);
         
         vm.prank(admin);
         coinFlip.cancelUnfulfilled(1);
@@ -421,22 +426,37 @@ contract CoinFlipTest is Test {
 
     function testEmergencyWithdraw() public {
         uint256 betAmount = 100e18;
-        
+        uint256 excess = 50e18;
+
         vm.prank(player1);
         gameToken.approve(address(coinFlip), betAmount);
         vm.prank(player1);
         coinFlip.placeBet(ICoinFlip.Side.Heads, betAmount);
-        
+
         // Pause contract first
         vm.prank(admin);
         coinFlip.pause();
-        
-        uint256 adminBalanceBefore = gameToken.balanceOf(admin);
-        
+
+        // Open stake is reserved and cannot be withdrawn
+        vm.expectRevert(CoinFlip.InsufficientVaultBalance.selector);
         vm.prank(admin);
         coinFlip.emergencyWithdraw(admin, betAmount);
-        
-        assertEq(gameToken.balanceOf(admin), adminBalanceBefore + betAmount);
+
+        // Only unreserved excess tokens sent directly to CoinFlip can be withdrawn
+        vm.prank(admin);
+        gameToken.mint(address(coinFlip), excess);
+
+        vm.expectRevert(CoinFlip.InsufficientVaultBalance.selector);
+        vm.prank(admin);
+        coinFlip.emergencyWithdraw(admin, excess + 1);
+
+        uint256 adminBalanceBefore = gameToken.balanceOf(admin);
+
+        vm.prank(admin);
+        coinFlip.emergencyWithdraw(admin, excess);
+
+        assertEq(gameToken.balanceOf(admin), adminBalanceBefore + excess);
+        assertEq(gameToken.balanceOf(address(coinFlip)), betAmount);
     }
 
     function testGetPlayerRecentBets() public {
@@ -487,8 +507,11 @@ contract CoinFlipTest is Test {
         coinFlip.placeBet(ICoinFlip.Side.Heads, betAmount);
         
         assertFalse(coinFlip.canCancelBet(1));
-        
-        vm.roll(block.number + 201);
+
+        vm.warp(block.timestamp + 48 hours - 1);
+        assertFalse(coinFlip.canCancelBet(1));
+
+        vm.warp(block.timestamp + 1);
         assertTrue(coinFlip.canCancelBet(1));
     }
 
