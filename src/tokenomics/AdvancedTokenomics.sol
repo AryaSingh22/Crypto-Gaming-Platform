@@ -18,6 +18,7 @@ interface IGameTokenBurnable {
 contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     bytes32 public constant TOKENOMICS_ADMIN_ROLE = keccak256("TOKENOMICS_ADMIN_ROLE");
     bytes32 public constant FEE_MANAGER_ROLE = keccak256("FEE_MANAGER_ROLE");
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     enum UserTier {
         Bronze,   // 0-1000 tokens
@@ -133,6 +134,7 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(TOKENOMICS_ADMIN_ROLE, msg.sender);
         _grantRole(FEE_MANAGER_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
 
         _initializeLoyaltyPrograms();
         _initializeBuybackConfig();
@@ -487,14 +489,14 @@ contract AdvancedTokenomics is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Pause non-emergency tokenomics operations
      */
-    function pause() external onlyTokenomicsAdmin {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
     /**
      * @dev Unpause tokenomics operations
      */
-    function unpause() external onlyTokenomicsAdmin {
+    function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
     }
 

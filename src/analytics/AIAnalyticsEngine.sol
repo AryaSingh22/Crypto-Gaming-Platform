@@ -14,6 +14,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     bytes32 public constant AI_OPERATOR_ROLE = keccak256("AI_OPERATOR_ROLE");
     bytes32 public constant FRAUD_INVESTIGATOR_ROLE = keccak256("FRAUD_INVESTIGATOR_ROLE");
     bytes32 public constant ANALYTICS_ADMIN_ROLE = keccak256("ANALYTICS_ADMIN_ROLE");
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     enum RiskLevel {
         Low,
@@ -155,6 +156,7 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
         _grantRole(AI_OPERATOR_ROLE, msg.sender);
         _grantRole(FRAUD_INVESTIGATOR_ROLE, msg.sender);
         _grantRole(ANALYTICS_ADMIN_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         
         _initializeAnalyticsConfig();
         _initializeMLModels();
@@ -678,14 +680,14 @@ contract AIAnalyticsEngine is AccessControl, ReentrancyGuard, Pausable {
     /**
      * @dev Pause telemetry ingestion and insight generation; investigation remains active
      */
-    function pause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
     /**
      * @dev Unpause telemetry ingestion and insight generation
      */
-    function unpause() external onlyRole(ANALYTICS_ADMIN_ROLE) {
+    function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
     }
 

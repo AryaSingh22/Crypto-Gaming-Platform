@@ -100,6 +100,7 @@ contract PvPBettingTest is Test {
         assertEq(pvpBetting.totalBets(), 0);
         assertTrue(pvpBetting.hasRole(pvpBetting.DEFAULT_ADMIN_ROLE(), admin));
         assertTrue(pvpBetting.hasRole(pvpBetting.BETTING_ADMIN_ROLE(), admin));
+        assertTrue(pvpBetting.hasRole(pvpBetting.DISPUTE_RESOLVER_ROLE(), admin));
         assertTrue(pvpBetting.hasRole(pvpBetting.PAUSER_ROLE(), admin));
     }
 
@@ -539,7 +540,7 @@ contract PvPBettingTest is Test {
                 "AccessControl: account ",
                 Strings.toHexString(uint256(uint160(player1)), 20),
                 " is missing role ",
-                Strings.toHexString(uint256(pvpBetting.BETTING_ADMIN_ROLE()), 32)
+                Strings.toHexString(uint256(pvpBetting.DISPUTE_RESOLVER_ROLE()), 32)
             )
         );
         vm.prank(player1);

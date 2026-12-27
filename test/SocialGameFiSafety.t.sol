@@ -397,7 +397,7 @@ contract SocialGameFiSolvencyInvariantTest is Test {
 
         handler = new SocialGameFiHandler(soc, token, alice, bob, charlie);
         token.grantRole(token.PAUSER_ROLE(), address(handler));
-        soc.grantRole(soc.SOCIAL_ADMIN_ROLE(), address(handler));
+        soc.grantRole(soc.PAUSER_ROLE(), address(handler));
         targetContract(address(handler));
     }
 

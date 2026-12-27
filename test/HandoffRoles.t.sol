@@ -22,6 +22,14 @@ import "../src/analytics/AIAnalyticsEngine.sol";
 import "../src/social/SocialGameFi.sol";
 import "../src/bridge/CrossChainBridge.sol";
 
+contract HandoffCaller is HandoffRoles {
+    function callHandoff(HandoffConfig memory cfg, DeploymentAddresses memory addrs) external {
+        vm.startPrank(cfg.deployer);
+        handoff(cfg, addrs);
+        vm.stopPrank();
+    }
+}
+
 contract HandoffRolesTest is Test, HandoffRoles {
     address internal deployer = address(0xD001);
     address internal timelock = address(0x7100);
@@ -132,6 +140,9 @@ contract HandoffRolesTest is Test, HandoffRoles {
         assertFalse(GameToken(addrs.gameToken).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(GamePass(addrs.gamePass).hasRole(keccak256("MINTER_ROLE"), deployer));
         assertFalse(GamePass(addrs.gamePass).hasRole(keccak256("PAUSER_ROLE"), deployer));
+        assertFalse(PvPBetting(addrs.pvpBetting).hasRole(keccak256("BETTING_ADMIN_ROLE"), deployer));
+        assertFalse(PvPBetting(addrs.pvpBetting).hasRole(keccak256("DISPUTE_RESOLVER_ROLE"), deployer));
+        assertFalse(PvPBetting(addrs.pvpBetting).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(GameFiDAO(payable(addrs.gameFiDAO)).hasRole(keccak256("PROPOSER_ROLE"), deployer));
         assertFalse(GameFiDAO(payable(addrs.gameFiDAO)).hasRole(keccak256("EXECUTOR_ROLE"), deployer));
         assertFalse(GameFiDAO(payable(addrs.gameFiDAO)).hasRole(keccak256("GUARDIAN_ROLE"), deployer));
@@ -140,20 +151,47 @@ contract HandoffRolesTest is Test, HandoffRoles {
         assertFalse(CrossChainBridge(addrs.crossChainBridge).hasRole(keccak256("OPERATOR_ROLE"), deployer));
         assertFalse(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("TOKENOMICS_ADMIN_ROLE"), deployer));
         assertFalse(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("FEE_MANAGER_ROLE"), deployer));
+        assertFalse(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("TOURNAMENT_ADMIN_ROLE"), deployer));
         assertFalse(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("GAME_OPERATOR_ROLE"), deployer));
+        assertFalse(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("ANALYTICS_ADMIN_ROLE"), deployer));
         assertFalse(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("FRAUD_INVESTIGATOR_ROLE"), deployer));
         assertFalse(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("AI_OPERATOR_ROLE"), deployer));
+        assertFalse(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("SOCIAL_ADMIN_ROLE"), deployer));
         assertFalse(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("MODERATOR_ROLE"), deployer));
         assertFalse(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("CONTENT_MODERATOR_ROLE"), deployer));
+        assertFalse(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("PAUSER_ROLE"), deployer));
         assertFalse(MonitoringSystem(addrs.monitoringSystem).hasRole(keccak256("MONITOR_ROLE"), deployer));
         assertFalse(MonitoringSystem(addrs.monitoringSystem).hasRole(keccak256("SECURITY_ROLE"), deployer));
         assertFalse(MonitoringSystem(addrs.monitoringSystem).hasRole(keccak256("PAUSER_ROLE"), deployer));
 
         // Verify target roles granted
         assertTrue(GameToken(addrs.gameToken).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(Lottery(addrs.lottery).hasRole(keccak256("LOTTERY_ADMIN_ROLE"), timelock));
+        assertFalse(Lottery(addrs.lottery).hasRole(keccak256("LOTTERY_ADMIN_ROLE"), multisig));
+        assertTrue(Lottery(addrs.lottery).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(PvPBetting(addrs.pvpBetting).hasRole(keccak256("BETTING_ADMIN_ROLE"), timelock));
+        assertFalse(PvPBetting(addrs.pvpBetting).hasRole(keccak256("BETTING_ADMIN_ROLE"), multisig));
+        assertTrue(PvPBetting(addrs.pvpBetting).hasRole(keccak256("DISPUTE_RESOLVER_ROLE"), multisig));
+        assertFalse(PvPBetting(addrs.pvpBetting).hasRole(keccak256("DISPUTE_RESOLVER_ROLE"), timelock));
+        assertTrue(PvPBetting(addrs.pvpBetting).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("TOURNAMENT_ADMIN_ROLE"), multisig));
+        assertFalse(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("TOURNAMENT_ADMIN_ROLE"), timelock));
+        assertTrue(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("GAME_OPERATOR_ROLE"), multisig));
+        assertTrue(TournamentSystem(addrs.tournamentSystem).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("TOKENOMICS_ADMIN_ROLE"), timelock));
+        assertTrue(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("FEE_MANAGER_ROLE"), multisig));
+        assertTrue(AdvancedTokenomics(addrs.advancedTokenomics).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("ANALYTICS_ADMIN_ROLE"), timelock));
+        assertTrue(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("FRAUD_INVESTIGATOR_ROLE"), multisig));
+        assertTrue(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("AI_OPERATOR_ROLE"), multisig));
+        assertTrue(AIAnalyticsEngine(addrs.aiAnalyticsEngine).hasRole(keccak256("PAUSER_ROLE"), guardian));
+        assertTrue(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("SOCIAL_ADMIN_ROLE"), timelock));
+        assertTrue(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("MODERATOR_ROLE"), multisig));
+        assertTrue(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("CONTENT_MODERATOR_ROLE"), multisig));
+        assertTrue(SocialGameFi(addrs.socialGameFi).hasRole(keccak256("PAUSER_ROLE"), guardian));
         assertTrue(GameFiDAO(payable(addrs.gameFiDAO)).hasRole(keccak256("GUARDIAN_ROLE"), guardian));
         assertTrue(GameFiDAO(payable(addrs.gameFiDAO)).hasRole(DEFAULT_ADMIN_ROLE, addrs.gameFiDAO));
         assertTrue(CrossChainBridge(addrs.crossChainBridge).hasRole(keccak256("OPERATOR_ROLE"), guardian));
@@ -191,5 +229,40 @@ contract HandoffRolesTest is Test, HandoffRoles {
         assertFalse(dao.hasRole(DEFAULT_ADMIN_ROLE, deployer));
         assertFalse(dao.hasRole(DEFAULT_ADMIN_ROLE, timelock));
         assertTrue(dao.hasRole(DEFAULT_ADMIN_ROLE, address(dao)));
+    }
+
+    function test_HandoffFinalCheckCatchesRetainedNewRoles() public {
+        HandoffCaller caller = new HandoffCaller();
+
+        // Transfer DEFAULT_ADMIN_ROLE on PvPBetting away first while leaving only DISPUTE_RESOLVER_ROLE on deployer
+        vm.startPrank(deployer);
+        PvPBetting(addrs.pvpBetting).revokeRole(BETTING_ADMIN_ROLE, deployer);
+        PvPBetting(addrs.pvpBetting).revokeRole(PAUSER_ROLE, deployer);
+        PvPBetting(addrs.pvpBetting).grantRole(DEFAULT_ADMIN_ROLE, timelock);
+        PvPBetting(addrs.pvpBetting).renounceRole(DEFAULT_ADMIN_ROLE, deployer);
+        vm.stopPrank();
+
+        HandoffRoles.HandoffConfig memory cfg = HandoffRoles.HandoffConfig({
+            deployer: deployer,
+            timelock: timelock,
+            multisig: multisig,
+            guardian: guardian,
+            grantTimelockDaoAdmin: true
+        });
+        vm.expectRevert("Deployer retains PvPBetting DISPUTE_RESOLVER_ROLE");
+        caller.callHandoff(cfg, addrs);
+
+        // Clear PvPBetting dispute resolver role, then verify retained TournamentSystem PAUSER_ROLE is caught
+        vm.prank(timelock);
+        PvPBetting(addrs.pvpBetting).revokeRole(DISPUTE_RESOLVER_ROLE, deployer);
+        vm.startPrank(deployer);
+        TournamentSystem(addrs.tournamentSystem).revokeRole(TOURNAMENT_ADMIN_ROLE, deployer);
+        TournamentSystem(addrs.tournamentSystem).revokeRole(GAME_OPERATOR_ROLE, deployer);
+        TournamentSystem(addrs.tournamentSystem).grantRole(DEFAULT_ADMIN_ROLE, timelock);
+        TournamentSystem(addrs.tournamentSystem).renounceRole(DEFAULT_ADMIN_ROLE, deployer);
+        vm.stopPrank();
+
+        vm.expectRevert("Deployer retains TournamentSystem PAUSER_ROLE");
+        caller.callHandoff(cfg, addrs);
     }
 }

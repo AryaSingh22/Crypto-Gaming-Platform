@@ -2,6 +2,7 @@
 pragma solidity ^0.8.19;
 
 import "forge-std/Test.sol";
+import "@openzeppelin/contracts/utils/Strings.sol";
 import "../src/tokenomics/AdvancedTokenomics.sol";
 import "../src/GameToken.sol";
 import "../src/MonitoringSystem.sol";
@@ -39,8 +40,15 @@ contract AdvancedTokenomicsTest is Test {
         address nonAdmin = address(0x99);
         address user = address(0x42);
 
+        bytes memory missingPauserErr = abi.encodePacked(
+            "AccessControl: account ",
+            Strings.toHexString(uint256(uint160(nonAdmin)), 20),
+            " is missing role ",
+            Strings.toHexString(uint256(tokenomics.PAUSER_ROLE()), 32)
+        );
+
         vm.prank(nonAdmin);
-        vm.expectRevert("Not tokenomics admin");
+        vm.expectRevert(missingPauserErr);
         tokenomics.pause();
 
         vm.prank(admin);
@@ -60,7 +68,7 @@ contract AdvancedTokenomicsTest is Test {
         tokenomics.executeBuyback();
 
         vm.prank(nonAdmin);
-        vm.expectRevert("Not tokenomics admin");
+        vm.expectRevert(missingPauserErr);
         tokenomics.unpause();
 
         vm.prank(admin);

@@ -19,6 +19,9 @@ contract PvPBetting is VRFGameBase, AccessControl, Pausable {
 
     /// @notice Role for betting administration
     bytes32 public constant BETTING_ADMIN_ROLE = keccak256("BETTING_ADMIN_ROLE");
+
+    /// @notice Role for resolving disputed bets
+    bytes32 public constant DISPUTE_RESOLVER_ROLE = keccak256("DISPUTE_RESOLVER_ROLE");
     
     /// @notice Role for pausing the contract
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
@@ -214,6 +217,7 @@ contract PvPBetting is VRFGameBase, AccessControl, Pausable {
         // Grant roles
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
         _grantRole(BETTING_ADMIN_ROLE, admin);
+        _grantRole(DISPUTE_RESOLVER_ROLE, admin);
         _grantRole(PAUSER_ROLE, admin);
 
         // VRFConsumerBaseV2Plus initializes ConfirmedOwner with msg.sender;
@@ -401,13 +405,13 @@ contract PvPBetting is VRFGameBase, AccessControl, Pausable {
     }
 
     /**
-     * @notice Resolve disputed bet (admin only)
+     * @notice Resolve disputed bet (dispute resolver only)
      * @param betId Bet ID
      * @param winner Winner address
      */
     function resolveDispute(uint256 betId, address winner) 
         external 
-        onlyRole(BETTING_ADMIN_ROLE)
+        onlyRole(DISPUTE_RESOLVER_ROLE)
         nonReentrant
     {
         Bet storage bet = bets[betId];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 import "forge-std/Test.sol";
+import "@openzeppelin/contracts/utils/Strings.sol";
 import "../src/GameToken.sol"; import "../src/MonitoringSystem.sol"; import "../src/analytics/AIAnalyticsEngine.sol"; import "../src/social/SocialGameFi.sol";
 import "../src/governance/GameFiDAO.sol"; import "../src/tokenomics/AdvancedTokenomics.sol"; import "../src/tournaments/TournamentSystem.sol"; import "../src/bridge/CrossChainBridge.sol";
 
@@ -375,14 +376,20 @@ contract P3Test is Test {
         assertEq(rep, 50);
         soc.unpause();
 
-        // TournamentSystem: non-admin rejected, admin pause blocks registration/creation while leaving cancel/refund callable
+        // TournamentSystem: non-pauser rejected, pauser pause blocks registration/creation while leaving cancel/refund callable
         uint256 tId = tour.createTournament("n","d",TournamentSystem.GameType.Chess,10e18,4,block.timestamp+1 days,1 days,false,0);
         tour.openRegistration(tId);
         vm.startPrank(a); t.approve(address(tour), 10e18); tour.registerForTournament(tId); vm.stopPrank();
-        vm.prank(a); vm.expectRevert("Not tournament admin"); tour.pause();
+        bytes memory missingPauserErr = abi.encodePacked(
+            "AccessControl: account ",
+            Strings.toHexString(uint256(uint160(a)), 20),
+            " is missing role ",
+            Strings.toHexString(uint256(tour.PAUSER_ROLE()), 32)
+        );
+        vm.prank(a); vm.expectRevert(missingPauserErr); tour.pause();
         tour.pause();
         vm.prank(b); vm.expectRevert("Pausable: paused"); tour.registerForTournament(tId);
-        vm.prank(a); vm.expectRevert("Not tournament admin"); tour.unpause();
+        vm.prank(a); vm.expectRevert(missingPauserErr); tour.unpause();
         tour.cancelTournament(tId);
         uint256 aBefore = t.balanceOf(a);
         vm.prank(a); tour.claimRefund(tId);

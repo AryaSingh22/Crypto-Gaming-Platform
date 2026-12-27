@@ -16,6 +16,7 @@ import "../interfaces/IMonitoringSystem.sol";
 contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuard, Pausable {
     bytes32 public constant TOURNAMENT_ADMIN_ROLE = keccak256("TOURNAMENT_ADMIN_ROLE");
     bytes32 public constant GAME_OPERATOR_ROLE = keccak256("GAME_OPERATOR_ROLE");
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     enum TournamentStatus {
         Created,
@@ -96,6 +97,8 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     // Tournament configuration
     uint256 public platformFee = 500; // 5% platform fee
     uint256 public constant MAX_PARTICIPANTS = 1000;
+    uint256 public constant START_TIMEOUT = 7 days;
+    uint256 public constant COMPLETION_TIMEOUT = 30 days;
     address public treasury;
     
     // Skill rating system
@@ -160,6 +163,7 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
         _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
         _grantRole(TOURNAMENT_ADMIN_ROLE, msg.sender);
         _grantRole(GAME_OPERATOR_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
     }
 
     /**
@@ -262,6 +266,7 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
         require(tournament.status == TournamentStatus.RegistrationOpen, "Invalid status");
         require(tournament.participants.length >= 2, "Not enough participants");
         require(block.timestamp >= tournament.startTime, "Too early to start");
+        require(block.timestamp < tournament.startTime + START_TIMEOUT, "Start deadline passed");
 
         tournament.status = TournamentStatus.InProgress;
         emit TournamentStarted(tournamentId);
@@ -269,7 +274,9 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
 
     /**
      * @dev Cancel a tournament so entrants can pull-claim refunds.
-     * Admins may cancel before completion; anyone may cancel after startTime if fewer than 2 entrants joined.
+     * Admins may cancel before completion; anyone may cancel after startTime if fewer than 2 entrants joined,
+     * if it has not started within START_TIMEOUT (7 days) of startTime, or if it has not completed within
+     * COMPLETION_TIMEOUT (30 days) of endTime.
      */
     function cancelTournament(uint256 tournamentId) external tournamentExists(tournamentId) {
         Tournament storage tournament = tournaments[tournamentId];
@@ -279,9 +286,19 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
             "Cannot cancel tournament"
         );
 
-        bool canPublicCancel = tournament.status == TournamentStatus.RegistrationOpen &&
+        bool isNotStarted = tournament.status == TournamentStatus.Created ||
+            tournament.status == TournamentStatus.RegistrationOpen;
+        bool canPublicCancel = (
+            tournament.status == TournamentStatus.RegistrationOpen &&
             block.timestamp >= tournament.startTime &&
-            tournament.participants.length < 2;
+            tournament.participants.length < 2
+        ) || (
+            isNotStarted &&
+            block.timestamp >= tournament.startTime + START_TIMEOUT
+        ) || (
+            tournament.status == TournamentStatus.InProgress &&
+            block.timestamp >= tournament.endTime + COMPLETION_TIMEOUT
+        );
 
         require(
             hasRole(TOURNAMENT_ADMIN_ROLE, msg.sender) || canPublicCancel,
@@ -348,6 +365,7 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     ) external onlyTournamentAdmin tournamentExists(tournamentId) {
         Tournament storage tournament = tournaments[tournamentId];
         require(tournament.status == TournamentStatus.InProgress, "Tournament not in progress");
+        require(block.timestamp < tournament.endTime + COMPLETION_TIMEOUT, "Completion deadline passed");
         require(tournament.isParticipant[winner], "Winner not a participant");
 
         tournament.status = TournamentStatus.Completed;
@@ -542,14 +560,14 @@ contract TournamentSystem is ERC721, ERC721Enumerable, AccessControl, Reentrancy
     /**
      * @dev Pause non-recovery tournament and guild actions
      */
-    function pause() external onlyTournamentAdmin {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
     /**
      * @dev Unpause tournament and guild actions
      */
-    function unpause() external onlyTournamentAdmin {
+    function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
     }
 

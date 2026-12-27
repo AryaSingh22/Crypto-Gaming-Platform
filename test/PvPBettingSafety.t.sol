@@ -809,6 +809,7 @@ contract PvPBettingSolvencyInvariantTest is Test {
         token.grantRole(token.PAUSER_ROLE(), address(handler));
         pvp.grantRole(pvp.PAUSER_ROLE(), address(handler));
         pvp.grantRole(pvp.BETTING_ADMIN_ROLE(), address(handler));
+        pvp.grantRole(pvp.DISPUTE_RESOLVER_ROLE(), address(handler));
         targetContract(address(handler));
     }
 

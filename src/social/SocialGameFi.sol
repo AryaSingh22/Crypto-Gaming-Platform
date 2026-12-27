@@ -17,6 +17,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     bytes32 public constant SOCIAL_ADMIN_ROLE = keccak256("SOCIAL_ADMIN_ROLE");
     bytes32 public constant MODERATOR_ROLE = keccak256("MODERATOR_ROLE");
     bytes32 public constant CONTENT_MODERATOR_ROLE = keccak256("CONTENT_MODERATOR_ROLE");
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     enum ProfileStatus {
         Active,
@@ -252,6 +253,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         _grantRole(SOCIAL_ADMIN_ROLE, msg.sender);
         _grantRole(MODERATOR_ROLE, msg.sender);
         _grantRole(CONTENT_MODERATOR_ROLE, msg.sender);
+        _grantRole(PAUSER_ROLE, msg.sender);
         
         _initializeAchievements();
     }
@@ -801,14 +803,14 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     /**
      * @dev Pause social profile, pool creation, contribution, and messaging actions
      */
-    function pause() external onlyRole(SOCIAL_ADMIN_ROLE) {
+    function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
 
     /**
      * @dev Unpause social actions
      */
-    function unpause() external onlyRole(SOCIAL_ADMIN_ROLE) {
+    function unpause() external onlyRole(PAUSER_ROLE) {
         _unpause();
     }
 

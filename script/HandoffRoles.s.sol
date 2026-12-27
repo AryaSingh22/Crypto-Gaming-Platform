@@ -43,6 +43,7 @@ contract HandoffRoles is Script {
     bytes32 internal constant GAME_ADMIN_ROLE = keccak256("GAME_ADMIN_ROLE");
     bytes32 internal constant LOTTERY_ADMIN_ROLE = keccak256("LOTTERY_ADMIN_ROLE");
     bytes32 internal constant BETTING_ADMIN_ROLE = keccak256("BETTING_ADMIN_ROLE");
+    bytes32 internal constant DISPUTE_RESOLVER_ROLE = keccak256("DISPUTE_RESOLVER_ROLE");
     bytes32 internal constant STAKING_ADMIN_ROLE = keccak256("STAKING_ADMIN_ROLE");
     bytes32 internal constant REWARD_DISTRIBUTOR_ROLE = keccak256("REWARD_DISTRIBUTOR_ROLE");
     bytes32 internal constant MARKETPLACE_ADMIN_ROLE = keccak256("MARKETPLACE_ADMIN_ROLE");
@@ -166,6 +167,7 @@ contract HandoffRoles is Script {
 
         _handoffCore(cfg, addrs);
         _handoffPhase3(cfg, addrs);
+        _verifyDeployerHasNoRoles(cfg.deployer, addrs);
     }
 
     function _handoffCore(HandoffConfig memory cfg, DeploymentAddresses memory addrs) internal {
@@ -194,9 +196,12 @@ contract HandoffRoles is Script {
             console.log("Handed off PrizePool:", addrs.prizePool);
         }
 
-        // VRF games: admin -> timelock; pause -> guardian; transfer VRF ConfirmedOwner if held by deployer
+        // VRF games: admin -> timelock; pause -> guardian; PvP dispute resolution -> multisig; transfer VRF ConfirmedOwner if held by deployer
         _handoffVrfGame(addrs.coinFlip, GAME_ADMIN_ROLE, cfg, "CoinFlip");
         _handoffVrfGame(addrs.lottery, LOTTERY_ADMIN_ROLE, cfg, "Lottery");
+        if (_canAdmin(addrs.pvpBetting, cfg.deployer)) {
+            _grantAndRevoke(addrs.pvpBetting, DISPUTE_RESOLVER_ROLE, cfg.multisig, cfg.deployer);
+        }
         _handoffVrfGame(addrs.pvpBetting, BETTING_ADMIN_ROLE, cfg, "PvPBetting");
 
         // StakingPool: config/admin -> timelock; reward distribution -> multisig; pause -> guardian
@@ -276,39 +281,43 @@ contract HandoffRoles is Script {
             console.log("Handed off GameFiDAO:", addrs.gameFiDAO);
         }
 
-        // TournamentSystem
+        // TournamentSystem: admin & game operator -> multisig; pause -> guardian; default admin -> timelock
         if (_canAdmin(addrs.tournamentSystem, cfg.deployer)) {
-            _grantAndRevoke(addrs.tournamentSystem, TOURNAMENT_ADMIN_ROLE, cfg.timelock, cfg.deployer);
+            _grantAndRevoke(addrs.tournamentSystem, TOURNAMENT_ADMIN_ROLE, cfg.multisig, cfg.deployer);
             _grantAndRevoke(addrs.tournamentSystem, GAME_OPERATOR_ROLE, cfg.multisig, cfg.deployer);
+            _grantAndRevoke(addrs.tournamentSystem, PAUSER_ROLE, cfg.guardian, cfg.deployer);
             _transferDefaultAdmin(addrs.tournamentSystem, cfg.timelock, cfg.deployer);
             console.log("Handed off TournamentSystem:", addrs.tournamentSystem);
         }
 
-        // AdvancedTokenomics: GameFiDAO retains TOKENOMICS_ADMIN_ROLE; TournamentSystem retains FEE_MANAGER_ROLE
+        // AdvancedTokenomics: GameFiDAO retains TOKENOMICS_ADMIN_ROLE; TournamentSystem retains FEE_MANAGER_ROLE; pause -> guardian
         if (_canAdmin(addrs.advancedTokenomics, cfg.deployer)) {
             if (addrs.gameFiDAO != address(0)) {
                 _grantIfMissing(addrs.advancedTokenomics, TOKENOMICS_ADMIN_ROLE, addrs.gameFiDAO);
             }
             _grantAndRevoke(addrs.advancedTokenomics, TOKENOMICS_ADMIN_ROLE, cfg.timelock, cfg.deployer);
             _grantAndRevoke(addrs.advancedTokenomics, FEE_MANAGER_ROLE, cfg.multisig, cfg.deployer);
+            _grantAndRevoke(addrs.advancedTokenomics, PAUSER_ROLE, cfg.guardian, cfg.deployer);
             _transferDefaultAdmin(addrs.advancedTokenomics, cfg.timelock, cfg.deployer);
             console.log("Handed off AdvancedTokenomics:", addrs.advancedTokenomics);
         }
 
-        // AIAnalyticsEngine: protocol contracts retain AI_OPERATOR_ROLE
+        // AIAnalyticsEngine: protocol contracts retain AI_OPERATOR_ROLE; pause -> guardian
         if (_canAdmin(addrs.aiAnalyticsEngine, cfg.deployer)) {
             _grantAndRevoke(addrs.aiAnalyticsEngine, ANALYTICS_ADMIN_ROLE, cfg.timelock, cfg.deployer);
             _grantAndRevoke(addrs.aiAnalyticsEngine, FRAUD_INVESTIGATOR_ROLE, cfg.multisig, cfg.deployer);
             _grantAndRevoke(addrs.aiAnalyticsEngine, AI_OPERATOR_ROLE, cfg.multisig, cfg.deployer);
+            _grantAndRevoke(addrs.aiAnalyticsEngine, PAUSER_ROLE, cfg.guardian, cfg.deployer);
             _transferDefaultAdmin(addrs.aiAnalyticsEngine, cfg.timelock, cfg.deployer);
             console.log("Handed off AIAnalyticsEngine:", addrs.aiAnalyticsEngine);
         }
 
-        // SocialGameFi
+        // SocialGameFi: pause -> guardian
         if (_canAdmin(addrs.socialGameFi, cfg.deployer)) {
             _grantAndRevoke(addrs.socialGameFi, SOCIAL_ADMIN_ROLE, cfg.timelock, cfg.deployer);
             _grantAndRevoke(addrs.socialGameFi, MODERATOR_ROLE, cfg.multisig, cfg.deployer);
             _grantAndRevoke(addrs.socialGameFi, CONTENT_MODERATOR_ROLE, cfg.multisig, cfg.deployer);
+            _grantAndRevoke(addrs.socialGameFi, PAUSER_ROLE, cfg.guardian, cfg.deployer);
             _transferDefaultAdmin(addrs.socialGameFi, cfg.timelock, cfg.deployer);
             console.log("Handed off SocialGameFi:", addrs.socialGameFi);
         }
@@ -379,5 +388,122 @@ contract HandoffRoles is Script {
         if (ac.hasRole(DEFAULT_ADMIN_ROLE, from)) {
             ac.renounceRole(DEFAULT_ADMIN_ROLE, from);
         }
+    }
+
+    function _verifyDeployerHasNoRoles(address deployer, DeploymentAddresses memory addrs) internal view {
+        _verifyCoreDeployerHasNoRoles(deployer, addrs);
+        _verifyPhase3DeployerHasNoRoles(deployer, addrs);
+    }
+
+    function _verifyCoreDeployerHasNoRoles(address deployer, DeploymentAddresses memory addrs) internal view {
+        if (addrs.gameToken != address(0)) {
+            _assertNoRole(addrs.gameToken, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains GameToken DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.gameToken, MINTER_ROLE, deployer, "Deployer retains GameToken MINTER_ROLE");
+            _assertNoRole(addrs.gameToken, PAUSER_ROLE, deployer, "Deployer retains GameToken PAUSER_ROLE");
+        }
+        if (addrs.gamePass != address(0)) {
+            _assertNoRole(addrs.gamePass, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains GamePass DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.gamePass, MINTER_ROLE, deployer, "Deployer retains GamePass MINTER_ROLE");
+            _assertNoRole(addrs.gamePass, PAUSER_ROLE, deployer, "Deployer retains GamePass PAUSER_ROLE");
+            _assertNoRole(addrs.gamePass, UPGRADER_ROLE, deployer, "Deployer retains GamePass UPGRADER_ROLE");
+        }
+        if (addrs.prizePool != address(0)) {
+            _assertNoRole(addrs.prizePool, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains PrizePool DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.prizePool, TREASURER_ROLE, deployer, "Deployer retains PrizePool TREASURER_ROLE");
+            _assertNoRole(addrs.prizePool, PAUSER_ROLE, deployer, "Deployer retains PrizePool PAUSER_ROLE");
+        }
+        if (addrs.coinFlip != address(0)) {
+            _assertNoRole(addrs.coinFlip, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains CoinFlip DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.coinFlip, GAME_ADMIN_ROLE, deployer, "Deployer retains CoinFlip GAME_ADMIN_ROLE");
+            _assertNoRole(addrs.coinFlip, PAUSER_ROLE, deployer, "Deployer retains CoinFlip PAUSER_ROLE");
+        }
+        if (addrs.lottery != address(0)) {
+            _assertNoRole(addrs.lottery, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains Lottery DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.lottery, LOTTERY_ADMIN_ROLE, deployer, "Deployer retains Lottery LOTTERY_ADMIN_ROLE");
+            _assertNoRole(addrs.lottery, PAUSER_ROLE, deployer, "Deployer retains Lottery PAUSER_ROLE");
+        }
+        if (addrs.pvpBetting != address(0)) {
+            _assertNoRole(addrs.pvpBetting, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains PvPBetting DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.pvpBetting, BETTING_ADMIN_ROLE, deployer, "Deployer retains PvPBetting BETTING_ADMIN_ROLE");
+            _assertNoRole(addrs.pvpBetting, DISPUTE_RESOLVER_ROLE, deployer, "Deployer retains PvPBetting DISPUTE_RESOLVER_ROLE");
+            _assertNoRole(addrs.pvpBetting, PAUSER_ROLE, deployer, "Deployer retains PvPBetting PAUSER_ROLE");
+        }
+        if (addrs.stakingPool != address(0)) {
+            _assertNoRole(addrs.stakingPool, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains StakingPool DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.stakingPool, STAKING_ADMIN_ROLE, deployer, "Deployer retains StakingPool STAKING_ADMIN_ROLE");
+            _assertNoRole(addrs.stakingPool, REWARD_DISTRIBUTOR_ROLE, deployer, "Deployer retains StakingPool REWARD_DISTRIBUTOR_ROLE");
+            _assertNoRole(addrs.stakingPool, PAUSER_ROLE, deployer, "Deployer retains StakingPool PAUSER_ROLE");
+        }
+        if (addrs.nftMarketplace != address(0)) {
+            _assertNoRole(addrs.nftMarketplace, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains NFTMarketplace DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.nftMarketplace, MARKETPLACE_ADMIN_ROLE, deployer, "Deployer retains NFTMarketplace MARKETPLACE_ADMIN_ROLE");
+            _assertNoRole(addrs.nftMarketplace, PAUSER_ROLE, deployer, "Deployer retains NFTMarketplace PAUSER_ROLE");
+        }
+        if (addrs.passUpgrade != address(0)) {
+            _assertNoRole(addrs.passUpgrade, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains PassUpgrade DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.passUpgrade, UPGRADE_ADMIN_ROLE, deployer, "Deployer retains PassUpgrade UPGRADE_ADMIN_ROLE");
+            _assertNoRole(addrs.passUpgrade, PAUSER_ROLE, deployer, "Deployer retains PassUpgrade PAUSER_ROLE");
+        }
+        if (addrs.referralSystem != address(0)) {
+            _assertNoRole(addrs.referralSystem, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains ReferralSystem DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.referralSystem, REFERRAL_ADMIN_ROLE, deployer, "Deployer retains ReferralSystem REFERRAL_ADMIN_ROLE");
+            _assertNoRole(addrs.referralSystem, ACTIVITY_RECORDER_ROLE, deployer, "Deployer retains ReferralSystem ACTIVITY_RECORDER_ROLE");
+            _assertNoRole(addrs.referralSystem, PAUSER_ROLE, deployer, "Deployer retains ReferralSystem PAUSER_ROLE");
+        }
+        if (addrs.monitoringSystem != address(0)) {
+            _assertNoRole(addrs.monitoringSystem, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains MonitoringSystem DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.monitoringSystem, MONITOR_ROLE, deployer, "Deployer retains MonitoringSystem MONITOR_ROLE");
+            _assertNoRole(addrs.monitoringSystem, SECURITY_ROLE, deployer, "Deployer retains MonitoringSystem SECURITY_ROLE");
+            _assertNoRole(addrs.monitoringSystem, PAUSER_ROLE, deployer, "Deployer retains MonitoringSystem PAUSER_ROLE");
+        }
+    }
+
+    function _verifyPhase3DeployerHasNoRoles(address deployer, DeploymentAddresses memory addrs) internal view {
+        if (addrs.governanceToken != address(0)) {
+            _assertNoRole(addrs.governanceToken, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains GovernanceToken DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.governanceToken, MINTER_ROLE, deployer, "Deployer retains GovernanceToken MINTER_ROLE");
+            _assertNoRole(addrs.governanceToken, BURNER_ROLE, deployer, "Deployer retains GovernanceToken BURNER_ROLE");
+        }
+        if (addrs.gameFiDAO != address(0)) {
+            _assertNoRole(addrs.gameFiDAO, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains GameFiDAO DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.gameFiDAO, PROPOSER_ROLE, deployer, "Deployer retains GameFiDAO PROPOSER_ROLE");
+            _assertNoRole(addrs.gameFiDAO, EXECUTOR_ROLE, deployer, "Deployer retains GameFiDAO EXECUTOR_ROLE");
+            _assertNoRole(addrs.gameFiDAO, GUARDIAN_ROLE, deployer, "Deployer retains GameFiDAO GUARDIAN_ROLE");
+        }
+        if (addrs.tournamentSystem != address(0)) {
+            _assertNoRole(addrs.tournamentSystem, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains TournamentSystem DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.tournamentSystem, TOURNAMENT_ADMIN_ROLE, deployer, "Deployer retains TournamentSystem TOURNAMENT_ADMIN_ROLE");
+            _assertNoRole(addrs.tournamentSystem, GAME_OPERATOR_ROLE, deployer, "Deployer retains TournamentSystem GAME_OPERATOR_ROLE");
+            _assertNoRole(addrs.tournamentSystem, PAUSER_ROLE, deployer, "Deployer retains TournamentSystem PAUSER_ROLE");
+        }
+        if (addrs.advancedTokenomics != address(0)) {
+            _assertNoRole(addrs.advancedTokenomics, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains AdvancedTokenomics DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.advancedTokenomics, TOKENOMICS_ADMIN_ROLE, deployer, "Deployer retains AdvancedTokenomics TOKENOMICS_ADMIN_ROLE");
+            _assertNoRole(addrs.advancedTokenomics, FEE_MANAGER_ROLE, deployer, "Deployer retains AdvancedTokenomics FEE_MANAGER_ROLE");
+            _assertNoRole(addrs.advancedTokenomics, PAUSER_ROLE, deployer, "Deployer retains AdvancedTokenomics PAUSER_ROLE");
+        }
+        if (addrs.aiAnalyticsEngine != address(0)) {
+            _assertNoRole(addrs.aiAnalyticsEngine, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains AIAnalyticsEngine DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.aiAnalyticsEngine, ANALYTICS_ADMIN_ROLE, deployer, "Deployer retains AIAnalyticsEngine ANALYTICS_ADMIN_ROLE");
+            _assertNoRole(addrs.aiAnalyticsEngine, FRAUD_INVESTIGATOR_ROLE, deployer, "Deployer retains AIAnalyticsEngine FRAUD_INVESTIGATOR_ROLE");
+            _assertNoRole(addrs.aiAnalyticsEngine, AI_OPERATOR_ROLE, deployer, "Deployer retains AIAnalyticsEngine AI_OPERATOR_ROLE");
+            _assertNoRole(addrs.aiAnalyticsEngine, PAUSER_ROLE, deployer, "Deployer retains AIAnalyticsEngine PAUSER_ROLE");
+        }
+        if (addrs.socialGameFi != address(0)) {
+            _assertNoRole(addrs.socialGameFi, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains SocialGameFi DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.socialGameFi, SOCIAL_ADMIN_ROLE, deployer, "Deployer retains SocialGameFi SOCIAL_ADMIN_ROLE");
+            _assertNoRole(addrs.socialGameFi, MODERATOR_ROLE, deployer, "Deployer retains SocialGameFi MODERATOR_ROLE");
+            _assertNoRole(addrs.socialGameFi, CONTENT_MODERATOR_ROLE, deployer, "Deployer retains SocialGameFi CONTENT_MODERATOR_ROLE");
+            _assertNoRole(addrs.socialGameFi, PAUSER_ROLE, deployer, "Deployer retains SocialGameFi PAUSER_ROLE");
+        }
+        if (addrs.crossChainBridge != address(0)) {
+            _assertNoRole(addrs.crossChainBridge, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains CrossChainBridge DEFAULT_ADMIN_ROLE");
+            _assertNoRole(addrs.crossChainBridge, OPERATOR_ROLE, deployer, "Deployer retains CrossChainBridge OPERATOR_ROLE");
+            _assertNoRole(addrs.crossChainBridge, VALIDATOR_ROLE, deployer, "Deployer retains CrossChainBridge VALIDATOR_ROLE");
+        }
+    }
+
+    function _assertNoRole(address target, bytes32 role, address account, string memory errMsg) internal view {
+        require(!IAccessControl(target).hasRole(role, account), errMsg);
     }
 }
