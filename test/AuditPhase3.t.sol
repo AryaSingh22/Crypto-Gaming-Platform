@@ -76,14 +76,14 @@ contract P3Test is Test {
     function test_PrivatePoolOpenToAnyone() public {
         vm.prank(a); soc.createProfile("alice","","","");
         uint256 id = _pool(a,10e18,10,false);
-        vm.prank(b); vm.expectRevert("Private pool: invite required"); soc.contributeToPool(id,1e18);
+        vm.prank(b); vm.expectRevert(SocialGameFi.InviteRequired.selector); soc.contributeToPool(id,1e18);
         assertEq(soc.getPoolMembers(id).length, 1);
         // Creator cannot invite from unauthorized account
-        vm.prank(b); vm.expectRevert("Not authorized to invite"); soc.inviteToPool(id,b);
+        vm.prank(b); vm.expectRevert(SocialGameFi.NotAuthorizedToInvite.selector); soc.inviteToPool(id,b);
         // Invited user can join; revoked user cannot join before contributing
         vm.prank(a); soc.inviteToPool(id,b);
         vm.prank(a); soc.revokePoolInvite(id,b);
-        vm.prank(b); vm.expectRevert("Private pool: invite required"); soc.contributeToPool(id,1e18);
+        vm.prank(b); vm.expectRevert(SocialGameFi.InviteRequired.selector); soc.contributeToPool(id,1e18);
         vm.prank(a); soc.inviteToPool(id,b);
         vm.prank(b); soc.contributeToPool(id,1e18);
         assertEq(soc.getPoolMembers(id).length, 2);
@@ -103,9 +103,9 @@ contract P3Test is Test {
         assertLt(used, 250_000, "pool finalization must be O(1)");
         // Contributor pull-claims completion reputation reward exactly once
         vm.prank(b); soc.claimPoolCompletionReward(id);
-        vm.prank(b); vm.expectRevert("Reward already claimed"); soc.claimPoolCompletionReward(id);
+        vm.prank(b); vm.expectRevert(SocialGameFi.RewardAlreadyClaimed.selector); soc.claimPoolCompletionReward(id);
         (,,, uint256 rep,,,,,) = soc.getProfile(b);
-        assertEq(rep, 70, "20 contribution + 50 completion reward");
+        assertEq(rep, 50, "50 completion reward");
     }
     function test_MonitoringGoesBlindWhenPaused() public {
         mon.raiseSecurityAlert(MonitoringSystem.AlertSeverity.Emergency,"x",address(0),"first");
@@ -372,7 +372,7 @@ contract P3Test is Test {
         soc.pause();
         vm.prank(b); soc.claimPoolCompletionReward(poolId);
         (,,, uint256 rep,,,,,) = soc.getProfile(b);
-        assertEq(rep, 70);
+        assertEq(rep, 50);
         soc.unpause();
 
         // TournamentSystem: non-admin rejected, admin pause blocks registration/creation while leaving cancel/refund callable

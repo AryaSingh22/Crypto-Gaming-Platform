@@ -151,6 +151,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     uint256 public constant REPUTATION_DECAY_RATE = 1; // Per day
     
     // Community pool settings
+    uint256 public constant MAX_POOL_DURATION = 90 days;
     uint256 public poolCreationFee = 10 * 10**18; // 10 tokens
     uint256 public platformFeePercentage = 250; // 2.5%
     address public treasury;
@@ -159,6 +160,50 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     mapping(uint256 => mapping(address => bool)) public isPoolInvited;
     mapping(uint256 => mapping(address => bool)) public poolReputationClaimed;
 
+    // Custom errors
+    error NotProfileOwner();
+    error ProfileDoesNotExist();
+    error PoolDoesNotExist();
+    error InvalidGameToken();
+    error InvalidTreasury();
+    error ProfileAlreadyExists();
+    error InvalidUsernameLength();
+    error UsernameTaken();
+    error CannotFollowSelf();
+    error AlreadyFollowing();
+    error NotFollowing();
+    error ProfileRequired();
+    error PoolCreationFeeFailed();
+    error NameRequired();
+    error TargetAmountRequired();
+    error InvalidDuration();
+    error MaxMembersRequired();
+    error NotAuthorizedToInvite();
+    error InvalidInvitee();
+    error NotAuthorizedToRevoke();
+    error PoolStillActive();
+    error PoolTargetNotReached();
+    error NoContribution();
+    error RewardAlreadyClaimed();
+    error PoolNotActive();
+    error PoolEnded();
+    error BelowMinimumContribution();
+    error ZeroContribution();
+    error PoolNotExpired();
+    error PoolTargetReached();
+    error InviteRequired();
+    error PoolFull();
+    error TransferFailed();
+    error ContentRequired();
+    error RecipientProfileRequired();
+    error NotPoolMember();
+    error MessageDoesNotExist();
+    error AlreadyLiked();
+    error AchievementDoesNotExist();
+    error BeneficiaryTransferFailed();
+    error PlatformFeeTransferFailed();
+    error TokenDoesNotExist();
+
     // Events
     event ProfileCreated(address indexed user, string username, uint256 tokenId);
     event ProfileUpdated(address indexed user, string field);
@@ -166,6 +211,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     event UserUnfollowed(address indexed follower, address indexed unfollowed);
     event CommunityPoolCreated(uint256 indexed poolId, address indexed creator, string name);
     event PoolContribution(uint256 indexed poolId, address indexed contributor, uint256 amount);
+    event PoolContributionRefunded(uint256 indexed poolId, address indexed contributor, uint256 amount);
     event PoolMemberInvited(uint256 indexed poolId, address indexed invitee);
     event PoolInviteRevoked(uint256 indexed poolId, address indexed invitee);
     event PoolCompletionRewardClaimed(uint256 indexed poolId, address indexed member, uint256 reputationPoints);
@@ -176,17 +222,17 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     event SocialInteractionRecorded(address indexed user1, address indexed user2, string interactionType);
 
     modifier onlyProfileOwner(address user) {
-        require(profiles[msg.sender].owner == msg.sender, "Not profile owner");
+        if (profiles[msg.sender].owner != msg.sender) revert NotProfileOwner();
         _;
     }
 
     modifier profileExists(address user) {
-        require(profiles[user].owner != address(0), "Profile does not exist");
+        if (profiles[user].owner == address(0)) revert ProfileDoesNotExist();
         _;
     }
 
     modifier poolExists(uint256 poolId) {
-        require(poolId > 0 && poolId <= poolCount, "Pool does not exist");
+        if (poolId == 0 || poolId > poolCount) revert PoolDoesNotExist();
         _;
     }
 
@@ -195,8 +241,8 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         address _treasury,
         address _monitoringSystem
     ) ERC721("GameFi Social Profile", "GSP") {
-        require(_gameToken != address(0), "Invalid game token");
-        require(_treasury != address(0), "Invalid treasury");
+        if (_gameToken == address(0)) revert InvalidGameToken();
+        if (_treasury == address(0)) revert InvalidTreasury();
         
         gameToken = IERC20(_gameToken);
         treasury = _treasury;
@@ -219,9 +265,9 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         string memory bio,
         string memory avatarURI
     ) external whenNotPaused returns (uint256) {
-        require(profiles[msg.sender].owner == address(0), "Profile already exists");
-        require(bytes(username).length >= 3 && bytes(username).length <= 20, "Invalid username length");
-        require(usernameToAddress[username] == address(0), "Username taken");
+        if (profiles[msg.sender].owner != address(0)) revert ProfileAlreadyExists();
+        if (bytes(username).length < 3 || bytes(username).length > 20) revert InvalidUsernameLength();
+        if (usernameToAddress[username] != address(0)) revert UsernameTaken();
         
         // Mint profile NFT
         uint256 tokenId = nextTokenId++;
@@ -276,8 +322,8 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      * @dev Follow another user
      */
     function followUser(address userToFollow) external profileExists(userToFollow) {
-        require(userToFollow != msg.sender, "Cannot follow yourself");
-        require(!profiles[msg.sender].isFollowing[userToFollow], "Already following");
+        if (userToFollow == msg.sender) revert CannotFollowSelf();
+        if (profiles[msg.sender].isFollowing[userToFollow]) revert AlreadyFollowing();
         
         profiles[msg.sender].isFollowing[userToFollow] = true;
         profiles[msg.sender].followingCount++;
@@ -299,7 +345,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      * @dev Unfollow a user
      */
     function unfollowUser(address userToUnfollow) external {
-        require(profiles[msg.sender].isFollowing[userToUnfollow], "Not following");
+        if (!profiles[msg.sender].isFollowing[userToUnfollow]) revert NotFollowing();
         
         profiles[msg.sender].isFollowing[userToUnfollow] = false;
         profiles[msg.sender].followingCount--;
@@ -326,14 +372,14 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         uint256 maxMembers,
         uint256 minContribution
     ) external nonReentrant whenNotPaused returns (uint256) {
-        require(profiles[msg.sender].owner != address(0), "Profile required");
+        if (profiles[msg.sender].owner == address(0)) revert ProfileRequired();
+        if (bytes(name).length == 0) revert NameRequired();
+        if (targetAmount == 0) revert TargetAmountRequired();
+        if (duration == 0 || duration > MAX_POOL_DURATION) revert InvalidDuration();
+        if (maxMembers == 0) revert MaxMembersRequired();
         if (poolCreationFee > 0) {
-            require(gameToken.transferFrom(msg.sender, treasury, poolCreationFee), "Pool creation fee required");
+            if (!gameToken.transferFrom(msg.sender, treasury, poolCreationFee)) revert PoolCreationFeeFailed();
         }
-        require(bytes(name).length > 0, "Name required");
-        require(targetAmount > 0, "Target amount required");
-        require(duration > 0, "Duration required");
-        require(maxMembers > 0, "Max members required");
         
         uint256 poolId = ++poolCount;
         CommunityPool storage pool = communityPools[poolId];
@@ -371,11 +417,10 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      */
     function inviteToPool(uint256 poolId, address invitee) external poolExists(poolId) {
         CommunityPool storage pool = communityPools[poolId];
-        require(
-            msg.sender == pool.creator || hasRole(SOCIAL_ADMIN_ROLE, msg.sender),
-            "Not authorized to invite"
-        );
-        require(invitee != address(0), "Invalid invitee");
+        if (msg.sender != pool.creator && !hasRole(SOCIAL_ADMIN_ROLE, msg.sender)) {
+            revert NotAuthorizedToInvite();
+        }
+        if (invitee == address(0)) revert InvalidInvitee();
         isPoolInvited[poolId][invitee] = true;
         emit PoolMemberInvited(poolId, invitee);
     }
@@ -385,10 +430,9 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      */
     function revokePoolInvite(uint256 poolId, address invitee) external poolExists(poolId) {
         CommunityPool storage pool = communityPools[poolId];
-        require(
-            msg.sender == pool.creator || hasRole(SOCIAL_ADMIN_ROLE, msg.sender),
-            "Not authorized to revoke"
-        );
+        if (msg.sender != pool.creator && !hasRole(SOCIAL_ADMIN_ROLE, msg.sender)) {
+            revert NotAuthorizedToRevoke();
+        }
         isPoolInvited[poolId][invitee] = false;
         emit PoolInviteRevoked(poolId, invitee);
     }
@@ -398,15 +442,36 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      */
     function claimPoolCompletionReward(uint256 poolId) external nonReentrant poolExists(poolId) {
         CommunityPool storage pool = communityPools[poolId];
-        require(!pool.isActive, "Pool still active");
-        require(pool.totalContributions >= pool.targetAmount, "Pool target not reached");
-        require(pool.contributions[msg.sender] > 0, "No contribution");
-        require(!poolReputationClaimed[poolId][msg.sender], "Reward already claimed");
+        if (pool.isActive) revert PoolStillActive();
+        if (pool.totalContributions < pool.targetAmount) revert PoolTargetNotReached();
+        if (pool.contributions[msg.sender] == 0) revert NoContribution();
+        if (poolReputationClaimed[poolId][msg.sender]) revert RewardAlreadyClaimed();
 
         poolReputationClaimed[poolId][msg.sender] = true;
         _updateReputation(msg.sender, 50);
 
         emit PoolCompletionRewardClaimed(poolId, msg.sender, 50);
+    }
+
+    /**
+     * @dev Reclaim full contribution from an expired community pool that missed its target.
+     *      Intentionally callable while paused so contributor funds are never trapped.
+     */
+    function claimPoolRefund(uint256 poolId) external nonReentrant poolExists(poolId) {
+        CommunityPool storage pool = communityPools[poolId];
+        if (!pool.isActive) revert PoolNotActive();
+        if (block.timestamp < pool.endTime) revert PoolNotExpired();
+        if (pool.totalContributions >= pool.targetAmount) revert PoolTargetReached();
+
+        uint256 amount = pool.contributions[msg.sender];
+        if (amount == 0) revert NoContribution();
+
+        pool.contributions[msg.sender] = 0;
+        pool.totalContributions -= amount;
+
+        if (!gameToken.transfer(msg.sender, amount)) revert TransferFailed();
+
+        emit PoolContributionRefunded(poolId, msg.sender, amount);
     }
 
     /**
@@ -417,18 +482,16 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         uint256 amount
     ) external nonReentrant whenNotPaused poolExists(poolId) {
         CommunityPool storage pool = communityPools[poolId];
-        require(pool.isActive, "Pool not active");
-        require(block.timestamp < pool.endTime, "Pool ended");
-        require(amount >= pool.minContribution, "Below minimum contribution");
-        if (!pool.isPublic) {
-            require(
-                pool.isMember[msg.sender] || isPoolInvited[poolId][msg.sender],
-                "Private pool: invite required"
-            );
+        if (!pool.isActive) revert PoolNotActive();
+        if (block.timestamp >= pool.endTime) revert PoolEnded();
+        if (amount == 0) revert ZeroContribution();
+        if (amount < pool.minContribution) revert BelowMinimumContribution();
+        if (!pool.isPublic && !pool.isMember[msg.sender] && !isPoolInvited[poolId][msg.sender]) {
+            revert InviteRequired();
         }
-        require(pool.isMember[msg.sender] || pool.members.length < pool.maxMembers, "Pool full");
+        if (!pool.isMember[msg.sender] && pool.members.length >= pool.maxMembers) revert PoolFull();
         
-        require(gameToken.transferFrom(msg.sender, address(this), amount), "Transfer failed");
+        if (!gameToken.transferFrom(msg.sender, address(this), amount)) revert TransferFailed();
         
         // Add member if not already a member
         if (!pool.isMember[msg.sender]) {
@@ -438,9 +501,6 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         
         pool.contributions[msg.sender] += amount;
         pool.totalContributions += amount;
-        
-        // Update reputation
-        _updateReputation(msg.sender, 20);
         
         emit PoolContribution(poolId, msg.sender, amount);
         
@@ -460,15 +520,15 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         string memory content,
         string memory metadata
     ) external whenNotPaused returns (uint256) {
-        require(profiles[msg.sender].owner != address(0), "Profile required");
-        require(bytes(content).length > 0, "Content required");
+        if (profiles[msg.sender].owner == address(0)) revert ProfileRequired();
+        if (bytes(content).length == 0) revert ContentRequired();
         
         if (recipient != address(0)) {
-            require(profiles[recipient].owner != address(0), "Recipient profile required");
+            if (profiles[recipient].owner == address(0)) revert RecipientProfileRequired();
         }
         
         if (poolId > 0) {
-            require(communityPools[poolId].isMember[msg.sender], "Not pool member");
+            if (!communityPools[poolId].isMember[msg.sender]) revert NotPoolMember();
         }
         
         uint256 messageId = ++messageCount;
@@ -500,8 +560,8 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      * @dev Like a message
      */
     function likeMessage(uint256 messageId) external {
-        require(messageId <= messageCount, "Message does not exist");
-        require(!messages[messageId].hasLiked[msg.sender], "Already liked");
+        if (messageId > messageCount) revert MessageDoesNotExist();
+        if (messages[messageId].hasLiked[msg.sender]) revert AlreadyLiked();
         
         messages[messageId].hasLiked[msg.sender] = true;
         messages[messageId].likes++;
@@ -550,7 +610,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
      * @dev Award achievement to user
      */
     function _awardAchievement(address user, uint256 achievementId) internal {
-        require(achievementId <= achievementCount, "Achievement does not exist");
+        if (achievementId > achievementCount) revert AchievementDoesNotExist();
         if (achievements[achievementId].hasEarned[user]) {
             return;
         }
@@ -623,8 +683,8 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         uint256 platformFee = (pool.totalContributions * platformFeePercentage) / 10000;
         uint256 beneficiaryAmount = pool.totalContributions - platformFee;
         
-        require(gameToken.transfer(pool.beneficiary, beneficiaryAmount), "Beneficiary transfer failed");
-        require(gameToken.transfer(treasury, platformFee), "Platform fee transfer failed");
+        if (!gameToken.transfer(pool.beneficiary, beneficiaryAmount)) revert BeneficiaryTransferFailed();
+        if (!gameToken.transfer(treasury, platformFee)) revert PlatformFeeTransferFailed();
         // Contributor reputation rewards are pull-claimed via claimPoolCompletionReward(poolId)
         // to keep pool finalization O(1) regardless of member count.
     }
@@ -711,6 +771,10 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
         return communityPools[poolId].members;
     }
 
+    function getPoolContribution(uint256 poolId, address contributor) external view returns (uint256) {
+        return communityPools[poolId].contributions[contributor];
+    }
+
     function isFollowing(address follower, address followed) external view returns (bool) {
         return profiles[follower].isFollowing[followed];
     }
@@ -766,7 +830,7 @@ contract SocialGameFi is ERC721, ERC721Enumerable, AccessControl, ReentrancyGuar
     }
 
     function tokenURI(uint256 tokenId) public view override returns (string memory) {
-        require(_exists(tokenId), "Token does not exist");
+        if (!_exists(tokenId)) revert TokenDoesNotExist();
         address owner = ownerOf(tokenId);
         return profiles[owner].avatarURI;
     }
