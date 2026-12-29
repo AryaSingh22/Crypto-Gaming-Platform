@@ -11,7 +11,11 @@ import "@openzeppelin/contracts/utils/Address.sol";
 
 /**
  * @title GovernanceToken
- * @dev ERC20 governance token with voting capabilities for DAO decisions
+ * @dev ERC20 governance token with voting capabilities for DAO decisions.
+ *      WARNING: The initial 100M GDAO supply is minted to the deployer. Whoever holds GDAO
+ *      controls GameFiDAO until tokens are distributed. Before production operation, run
+ *      HandoffRoles to transfer the deployer's entire balance to a multisig or vesting
+ *      contract (GOVERNANCE_TOKEN_HOLDER) and verify in a later block.
  */
 contract GovernanceToken is ERC20, ERC20Permit, ERC20Votes, AccessControl {
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
@@ -65,7 +69,11 @@ contract GovernanceToken is ERC20, ERC20Permit, ERC20Votes, AccessControl {
 
 /**
  * @title GameFiDAO
- * @dev DAO governance contract for treasury management and roadmap decisions
+ * @dev DAO governance contract for treasury management and roadmap decisions.
+ *      Successful proposals wait `EXECUTION_DELAY` (2 days) after voting ends before
+ *      execution so `GUARDIAN_ROLE` can cancel malicious proposals; the 14-day
+ *      `EXECUTION_GRACE_PERIOD` starts after that delay.
+ *      WARNING: Whoever holds GDAO controls this DAO until tokens are distributed.
  */
 contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
     using Address for address;
@@ -115,6 +123,7 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
     bytes32 public constant PROPOSER_ROLE = keccak256("PROPOSER_ROLE");
     bytes32 public constant EXECUTOR_ROLE = keccak256("EXECUTOR_ROLE");
     bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
+    uint256 public constant EXECUTION_DELAY = 2 days;
     uint256 public constant EXECUTION_GRACE_PERIOD = 14 days;
 
     GovernanceToken public immutable governanceToken;
@@ -289,6 +298,7 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
         require(getProposalState(proposalId) == ProposalState.Succeeded, "Proposal not succeeded");
         
         Proposal storage proposal = proposals[proposalId];
+        require(block.timestamp >= proposal.endTime + EXECUTION_DELAY, "Execution delay not met");
         proposal.executed = true;
 
         // Execute the proposal (works for both EOA ETH transfers and contract calls)
@@ -352,7 +362,7 @@ contract GameFiDAO is AccessControl, Pausable, ReentrancyGuard {
             return ProposalState.Defeated;
         }
 
-        if (block.timestamp > proposal.endTime + EXECUTION_GRACE_PERIOD) {
+        if (block.timestamp > proposal.endTime + EXECUTION_DELAY + EXECUTION_GRACE_PERIOD) {
             return ProposalState.Expired;
         }
 

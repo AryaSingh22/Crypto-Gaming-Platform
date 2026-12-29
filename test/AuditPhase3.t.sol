@@ -225,7 +225,7 @@ contract P3Test is Test {
         );
         vm.warp(block.timestamp + 1 days);
         dao.castVote(id, 1, "");
-        vm.warp(block.timestamp + 8 days);
+        vm.warp(dao.getProposal(id).endTime + dao.EXECUTION_DELAY());
         dao.execute(id);
         (uint256 triggerThreshold, uint256 maxBuyback, uint256 freq, uint256 burnPct, bool active,) = tok.buybackConfig();
         assertEq(triggerThreshold, 1500);
@@ -241,7 +241,7 @@ contract P3Test is Test {
         );
         vm.warp(block.timestamp + 1 days);
         dao.castVote(id2, 1, "");
-        vm.warp(block.timestamp + 8 days);
+        vm.warp(dao.getProposal(id2).endTime + dao.EXECUTION_DELAY());
         dao.execute(id2);
         assertEq(dao.treasury(), b);
     }

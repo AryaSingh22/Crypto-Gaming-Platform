@@ -112,11 +112,19 @@ contract GameFiDAOTest is Test {
         vm.prank(voter1);
         dao.castVote(proposalId, 1, "Support");
         
-        // Advance to end of voting period
-        vm.warp(block.timestamp + VOTING_PERIOD + 1);
-        
+        // Read stored endTime so solc 0.8.19 via-IR cannot rematerialize block.timestamp offsets across vm.warp
+        uint256 endTime = dao.getProposal(proposalId).endTime;
+
+        // Advance to end of voting period: Succeeded, but execution is blocked during EXECUTION_DELAY
+        vm.warp(endTime + 1);
         assertEq(uint(dao.getProposalState(proposalId)), uint(GameFiDAO.ProposalState.Succeeded));
-        
+        vm.expectRevert("Execution delay not met");
+        dao.execute(proposalId);
+
+        // Advance past the 2-day execution delay
+        vm.warp(endTime + dao.EXECUTION_DELAY());
+        assertEq(uint(dao.getProposalState(proposalId)), uint(GameFiDAO.ProposalState.Succeeded));
+
         dao.execute(proposalId);
         assertEq(uint(dao.getProposalState(proposalId)), uint(GameFiDAO.ProposalState.Executed));
     }

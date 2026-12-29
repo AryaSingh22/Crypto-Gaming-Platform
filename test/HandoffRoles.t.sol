@@ -35,6 +35,7 @@ contract HandoffRolesTest is Test, HandoffRoles {
     address internal timelock = address(0x7100);
     address internal multisig = address(0xA115);
     address internal guardian = address(0x60A2);
+    address internal governanceTokenHolder = address(0x60A0);
     address internal validator1 = address(0x1001);
     address internal validator2 = address(0x1002);
     address internal validator3 = address(0x1003);
@@ -111,6 +112,7 @@ contract HandoffRolesTest is Test, HandoffRoles {
             timelock: timelock,
             multisig: multisig,
             guardian: guardian,
+            governanceTokenHolder: governanceTokenHolder,
             grantTimelockDaoAdmin: grantTimelockDaoAdmin
         });
         vm.startPrank(deployer);
@@ -119,7 +121,17 @@ contract HandoffRolesTest is Test, HandoffRoles {
     }
 
     function test_HandoffRevokesDeployerAndPreservesProtocolRoles() public {
+        uint256 handoffBlock = 100;
+        vm.roll(handoffBlock);
         _runHandoff(true);
+
+        GovernanceToken gov = GovernanceToken(addrs.governanceToken);
+        assertEq(gov.balanceOf(deployer), 0, "deployer kept GDAO balance");
+        assertEq(gov.getVotes(deployer), 0, "deployer kept GDAO votes");
+        assertEq(gov.balanceOf(governanceTokenHolder), gov.totalSupply(), "holder missing full GDAO supply");
+
+        vm.roll(handoffBlock + 1);
+        verifyGovernanceAfterHandoff(deployer, handoffBlock, addrs);
 
         address[18] memory all = [
             addrs.gameToken, addrs.gamePass, addrs.prizePool, addrs.coinFlip,
@@ -224,11 +236,19 @@ contract HandoffRolesTest is Test, HandoffRoles {
     }
 
     function test_HandoffPureDaoSelfGovernance() public {
+        uint256 handoffBlock = 100;
+        vm.roll(handoffBlock);
         _runHandoff(false);
         GameFiDAO dao = GameFiDAO(payable(addrs.gameFiDAO));
+        GovernanceToken gov = GovernanceToken(addrs.governanceToken);
         assertFalse(dao.hasRole(DEFAULT_ADMIN_ROLE, deployer));
         assertFalse(dao.hasRole(DEFAULT_ADMIN_ROLE, timelock));
         assertTrue(dao.hasRole(DEFAULT_ADMIN_ROLE, address(dao)));
+        assertEq(gov.balanceOf(deployer), 0);
+        assertEq(gov.getVotes(deployer), 0);
+        assertEq(gov.balanceOf(governanceTokenHolder), gov.totalSupply());
+        vm.roll(handoffBlock + 1);
+        verifyGovernanceAfterHandoff(deployer, handoffBlock, addrs);
     }
 
     function test_HandoffFinalCheckCatchesRetainedNewRoles() public {
@@ -247,6 +267,7 @@ contract HandoffRolesTest is Test, HandoffRoles {
             timelock: timelock,
             multisig: multisig,
             guardian: guardian,
+            governanceTokenHolder: governanceTokenHolder,
             grantTimelockDaoAdmin: true
         });
         vm.expectRevert("Deployer retains PvPBetting DISPUTE_RESOLVER_ROLE");

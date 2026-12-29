@@ -10,22 +10,43 @@ interface IOwnable2StepLike {
     function transferOwnership(address to) external;
 }
 
+interface IGovernanceTokenLike {
+    function balanceOf(address account) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+    function getVotes(address account) external view returns (uint256);
+    function getPastVotes(address account, uint256 blockNumber) external view returns (uint256);
+}
+
+interface IGameFiDAOLike {
+    function proposalCount() external view returns (uint256);
+}
+
 /**
  * @title HandoffRoles
  * @notice Post-deploy role handoff script for core (Phases 1-2) and Phase 3 contracts.
  * @dev Grants governance/operational roles to timelock/multisig/guardian FIRST, verifies
- *      DEFAULT_ADMIN_ROLE transfer, then revokes deployer operational roles and renounces
- *      deployer DEFAULT_ADMIN_ROLE. Any contract set to address(0) is skipped so operators
- *      can hand off a partial or full deployment.
+ *      DEFAULT_ADMIN_ROLE transfer, revokes deployer operational roles, renounces deployer
+ *      DEFAULT_ADMIN_ROLE, transfers the deployer's entire GDAO balance to `GOVERNANCE_TOKEN_HOLDER`,
+ *      and verifies zero deployer roles, balance, and votes. Any contract set to address(0) is
+ *      skipped so operators can hand off a partial or full deployment.
+ *
+ *      WARNING: Whoever holds GDAO controls GameFiDAO until tokens are distributed.
+ *      Set `GOVERNANCE_TOKEN_HOLDER` to a multisig or vesting contract (never the deployer or zero).
+ *      Because `GameFiDAO.propose` snapshots voting power at `block.number - 1`, handoff requires
+ *      zero existing proposals and MUST be followed by running `verify()` in a strictly later block.
  *
  *      Required env vars:
  *        PRIVATE_KEY              Deployer key currently holding admin roles
  *        TIMELOCK_ADDRESS         Timelock / governance executor receiving DEFAULT_ADMIN_ROLE
  *        MULTISIG_ADDRESS         Operations multisig receiving day-to-day admin/ops roles
+ *        GOVERNANCE_TOKEN_HOLDER  Multisig or vesting contract receiving all deployer GDAO
+ *                                 (required whenever GOVERNANCE_TOKEN is set)
  *
  *      Optional env vars:
  *        GUARDIAN_ADDRESS         Emergency pause/security multisig (defaults to MULTISIG_ADDRESS)
  *        GRANT_TIMELOCK_DAO_ADMIN Set false for pure GameFiDAO self-governance (default: true)
+ *        DEPLOYER_ADDRESS         Used by `verify()` so PRIVATE_KEY is not required
+ *        HANDOFF_BLOCK            Block number of the handoff tx (required by `verify()`)
  *        GAME_TOKEN, GAME_PASS, PRIZE_POOL, COIN_FLIP, LOTTERY, PVP_BETTING,
  *        STAKING_POOL, NFT_MARKETPLACE, PASS_UPGRADE, REFERRAL_SYSTEM, MONITORING_SYSTEM,
  *        GOVERNANCE_TOKEN, GAMEFI_DAO, TOURNAMENT_SYSTEM, ADVANCED_TOKENOMICS,
@@ -75,6 +96,7 @@ contract HandoffRoles is Script {
         address timelock;
         address multisig;
         address guardian;
+        address governanceTokenHolder;
         bool grantTimelockDaoAdmin;
     }
 
@@ -107,15 +129,63 @@ contract HandoffRoles is Script {
         address guardian = vm.envOr("GUARDIAN_ADDRESS", multisig);
         bool grantTimelockDaoAdmin = vm.envOr("GRANT_TIMELOCK_DAO_ADMIN", true);
 
+        DeploymentAddresses memory addrs = _loadAddressesFromEnv();
+        address governanceTokenHolder = addrs.governanceToken != address(0)
+            ? vm.envAddress("GOVERNANCE_TOKEN_HOLDER")
+            : vm.envOr("GOVERNANCE_TOKEN_HOLDER", address(0));
+
         HandoffConfig memory cfg = HandoffConfig({
             deployer: deployer,
             timelock: timelock,
             multisig: multisig,
             guardian: guardian,
+            governanceTokenHolder: governanceTokenHolder,
             grantTimelockDaoAdmin: grantTimelockDaoAdmin
         });
 
-        DeploymentAddresses memory addrs = DeploymentAddresses({
+        console.log("=== Starting Post-Deploy Role Handoff ===");
+        console.log("Deployer:", deployer);
+        console.log("Timelock:", timelock);
+        console.log("Multisig:", multisig);
+        console.log("Guardian:", guardian);
+        if (addrs.governanceToken != address(0)) {
+            console.log("Governance token holder:", governanceTokenHolder);
+        }
+        console.log("Grant timelock DEFAULT_ADMIN_ROLE on GameFiDAO:", grantTimelockDaoAdmin);
+
+        vm.startBroadcast(deployerPrivateKey);
+        handoff(cfg, addrs);
+        vm.stopBroadcast();
+
+        console.log("=== Role Handoff Broadcast Complete ===");
+        console.log("ACTION REQUIRED: Verify pending VRF ConfirmedOwner.acceptOwnership() calls by timelock.");
+        console.log("ACTION REQUIRED: Verify >= minReleaseValidators independent hardware/KMS keys hold VALIDATOR_ROLE on CrossChainBridge.");
+        if (addrs.governanceToken != address(0) || addrs.gameFiDAO != address(0)) {
+            console.log("ACTION REQUIRED: In a later block (> handoff tx blockNumber), run:");
+            console.log("  DEPLOYER_ADDRESS=<deployer> HANDOFF_BLOCK=<blockNumber> forge script script/HandoffRoles.s.sol:HandoffRoles --sig 'verify()' --rpc-url <rpc>");
+            console.log("WARNING: Whoever holds GDAO controls GameFiDAO until distributed.");
+        }
+    }
+
+    /**
+     * @notice Read-only post-handoff governance check intended to run in a block strictly after handoff.
+     */
+    function verify() external view {
+        address deployer = vm.envOr("DEPLOYER_ADDRESS", address(0));
+        if (deployer == address(0)) {
+            deployer = vm.addr(vm.envUint("PRIVATE_KEY"));
+        }
+        uint256 handoffBlock = vm.envUint("HANDOFF_BLOCK");
+        DeploymentAddresses memory addrs = _loadAddressesFromEnv();
+
+        verifyGovernanceAfterHandoff(deployer, handoffBlock, addrs);
+        console.log("=== Later-Block Governance Verification Passed ===");
+        console.log("Verified at block:", block.number);
+        console.log("Handoff block:", handoffBlock);
+    }
+
+    function _loadAddressesFromEnv() internal view returns (DeploymentAddresses memory) {
+        return DeploymentAddresses({
             gameToken: vm.envOr("GAME_TOKEN", address(0)),
             gamePass: vm.envOr("GAME_PASS", address(0)),
             prizePool: vm.envOr("PRIZE_POOL", address(0)),
@@ -135,26 +205,11 @@ contract HandoffRoles is Script {
             socialGameFi: vm.envOr("SOCIAL_GAMEFI", address(0)),
             crossChainBridge: vm.envOr("CROSS_CHAIN_BRIDGE", address(0))
         });
-
-        console.log("=== Starting Post-Deploy Role Handoff ===");
-        console.log("Deployer:", deployer);
-        console.log("Timelock:", timelock);
-        console.log("Multisig:", multisig);
-        console.log("Guardian:", guardian);
-        console.log("Grant timelock DEFAULT_ADMIN_ROLE on GameFiDAO:", grantTimelockDaoAdmin);
-
-        vm.startBroadcast(deployerPrivateKey);
-        handoff(cfg, addrs);
-        vm.stopBroadcast();
-
-        console.log("=== Role Handoff Broadcast Complete ===");
-        console.log("ACTION REQUIRED: Verify pending VRF ConfirmedOwner.acceptOwnership() calls by timelock.");
-        console.log("ACTION REQUIRED: Verify >= minReleaseValidators independent hardware/KMS keys hold VALIDATOR_ROLE on CrossChainBridge.");
     }
 
     /**
-     * @notice Executes role grants and deployer revocations across all configured contracts.
-     * @dev Caller must broadcast or prank as `cfg.deployer`.
+     * @notice Executes role grants, deployer revocations, and GDAO balance transfer across configured contracts.
+     * @dev Caller must broadcast or prank as `cfg.deployer`. Run `verifyGovernanceAfterHandoff` in a later block.
      */
     function handoff(HandoffConfig memory cfg, DeploymentAddresses memory addrs) public {
         require(cfg.deployer != address(0), "Invalid deployer");
@@ -165,9 +220,51 @@ contract HandoffRoles is Script {
         require(cfg.multisig != cfg.deployer, "Multisig must differ from deployer");
         require(cfg.guardian != cfg.deployer, "Guardian must differ from deployer");
 
+        if (addrs.governanceToken != address(0)) {
+            require(cfg.governanceTokenHolder != address(0), "Invalid governance token holder");
+            require(cfg.governanceTokenHolder != cfg.deployer, "Governance token holder must differ from deployer");
+        }
+        if (addrs.gameFiDAO != address(0)) {
+            require(IGameFiDAOLike(addrs.gameFiDAO).proposalCount() == 0, "Existing DAO proposals at handoff");
+            if (addrs.governanceToken == address(0)) {
+                console.log("WARNING: GOVERNANCE_TOKEN not set; deployer GDAO balance/votes were not transferred or verified.");
+            }
+        }
+
         _handoffCore(cfg, addrs);
         _handoffPhase3(cfg, addrs);
         _verifyDeployerHasNoRoles(cfg.deployer, addrs);
+        _verifyDeployerHasNoGovernancePower(cfg.deployer, addrs);
+    }
+
+    /**
+     * @notice Read-only check to run in a block strictly after the handoff transaction.
+     * @dev Votes snapshot at `block.number - 1`, so a proposal created in the handoff block still
+     *      reads the deployer's pre-transfer votes. Running this later confirms no proposal slipped
+     *      in and that the deployer retains zero balance, votes, past votes, and roles.
+     */
+    function verifyGovernanceAfterHandoff(
+        address deployer,
+        uint256 handoffBlock,
+        DeploymentAddresses memory addrs
+    ) public view {
+        require(deployer != address(0), "Invalid deployer");
+        require(block.number > handoffBlock, "Run verification in a later block");
+
+        _verifyDeployerHasNoGovernancePower(deployer, addrs);
+        if (addrs.governanceToken != address(0)) {
+            require(
+                IGovernanceTokenLike(addrs.governanceToken).getPastVotes(deployer, block.number - 1) == 0,
+                "Deployer retains past GovernanceToken votes"
+            );
+        }
+        if (addrs.gameFiDAO != address(0)) {
+            require(
+                IGameFiDAOLike(addrs.gameFiDAO).proposalCount() == 0,
+                "Existing DAO proposals after handoff"
+            );
+        }
+        _verifyDeployerHasNoRoles(deployer, addrs);
     }
 
     function _handoffCore(HandoffConfig memory cfg, DeploymentAddresses memory addrs) internal {
@@ -260,6 +357,19 @@ contract HandoffRoles is Script {
             _revokeIfHeld(addrs.governanceToken, BURNER_ROLE, cfg.deployer);
             _transferDefaultAdmin(addrs.governanceToken, cfg.timelock, cfg.deployer);
             console.log("Handed off GovernanceToken:", addrs.governanceToken);
+        }
+        // Transfer deployer's entire GDAO balance to holder even if DEFAULT_ADMIN_ROLE was already moved.
+        // Whoever holds GDAO controls GameFiDAO until tokens are distributed.
+        if (addrs.governanceToken != address(0)) {
+            IGovernanceTokenLike gov = IGovernanceTokenLike(addrs.governanceToken);
+            uint256 deployerBalance = gov.balanceOf(cfg.deployer);
+            if (deployerBalance > 0) {
+                require(
+                    gov.transfer(cfg.governanceTokenHolder, deployerBalance),
+                    "GovernanceToken transfer failed"
+                );
+                console.log("Transferred GovernanceToken balance to holder:", cfg.governanceTokenHolder, deployerBalance);
+            }
         }
 
         // GameFiDAO: address(this) already holds DEFAULT_ADMIN_ROLE for passed proposals.
@@ -500,6 +610,14 @@ contract HandoffRoles is Script {
             _assertNoRole(addrs.crossChainBridge, DEFAULT_ADMIN_ROLE, deployer, "Deployer retains CrossChainBridge DEFAULT_ADMIN_ROLE");
             _assertNoRole(addrs.crossChainBridge, OPERATOR_ROLE, deployer, "Deployer retains CrossChainBridge OPERATOR_ROLE");
             _assertNoRole(addrs.crossChainBridge, VALIDATOR_ROLE, deployer, "Deployer retains CrossChainBridge VALIDATOR_ROLE");
+        }
+    }
+
+    function _verifyDeployerHasNoGovernancePower(address deployer, DeploymentAddresses memory addrs) internal view {
+        if (addrs.governanceToken != address(0)) {
+            IGovernanceTokenLike gov = IGovernanceTokenLike(addrs.governanceToken);
+            require(gov.balanceOf(deployer) == 0, "Deployer retains GovernanceToken balance");
+            require(gov.getVotes(deployer) == 0, "Deployer retains GovernanceToken votes");
         }
     }
 
