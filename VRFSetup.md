@@ -78,10 +78,10 @@ ADMIN_ADDRESS=your_admin_address
 
 ```bash
 # For Polygon Amoy
-forge script script/Deploy.s.sol:Deploy --rpc-url $POLYGON_AMOY_RPC --broadcast --verify
+forge script script/DeployPhase2.s.sol:DeployPhase2 --rpc-url $POLYGON_AMOY_RPC --broadcast --verify
 
 # For Arbitrum Sepolia
-forge script script/Deploy.s.sol:Deploy --rpc-url $ARBITRUM_SEPOLIA_RPC --broadcast --verify
+forge script script/DeployPhase2.s.sol:DeployPhase2 --rpc-url $ARBITRUM_SEPOLIA_RPC --broadcast --verify
 ```
 
 ### 5. Add Contracts as VRF Consumers and Finalize Ownership

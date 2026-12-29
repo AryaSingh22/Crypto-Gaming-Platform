@@ -3,28 +3,13 @@ pragma solidity ^0.8.19;
 
 import "forge-std/Script.sol";
 import "forge-std/console.sol";
+import "./DeploymentBase.s.sol";
 
-// Import all contracts
-import "../src/GameToken.sol";
-import "../src/GamePass.sol";
-import "../src/PrizePool.sol";
-import "../src/CoinFlip.sol";
-import "../src/Lottery.sol";
-import "../src/PvPBetting.sol";
-import "../src/StakingPool.sol";
-import "../src/NFTMarketplace.sol";
-import "../src/PassUpgrade.sol";
-import "../src/ReferralSystem.sol";
-import "../src/MonitoringSystem.sol";
-import "../src/analytics/AIAnalyticsEngine.sol";
-import "../src/social/SocialGameFi.sol";
-import "../src/tokenomics/AdvancedTokenomics.sol";
-import "../src/tournaments/TournamentSystem.sol";
+// Import remaining local-only contracts
 import "../src/bridge/CrossChainBridge.sol";
-import "../src/governance/GameFiDAO.sol";
 import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
 
-contract DeployAllLocal is Script {
+contract DeployAllLocal is DeploymentBase {
     VRFCoordinatorV2_5Mock private vrfMock;
     MonitoringSystem private monitoring;
     GameToken private gameToken;
@@ -97,51 +82,45 @@ contract DeployAllLocal is Script {
         dao = new GameFiDAO(address(govToken), deployer, 1 days, 7 days, 1_000_000e18, 10);
 
         // === System Configurations ===
+        CoreWiring memory core = CoreWiring({
+            gameToken: address(gameToken),
+            gamePass: address(gamePass),
+            prizePool: address(prizePool),
+            coinFlip: address(coinFlip),
+            lottery: address(lottery),
+            pvpBetting: address(pvpBetting),
+            stakingPool: address(stakingPool),
+            nftMarketplace: address(nftMarketplace),
+            passUpgrade: address(passUpgrade),
+            referralSystem: address(referralSystem),
+            monitoringSystem: address(monitoring)
+        });
+        Phase3Wiring memory phase3 = Phase3Wiring({
+            monitoringSystem: address(monitoring),
+            governanceToken: address(govToken),
+            gameFiDAO: address(dao),
+            tournamentSystem: address(tournamentSystem),
+            advancedTokenomics: address(advancedTokenomics),
+            aiAnalyticsEngine: address(aiAnalytics),
+            socialGameFi: address(socialGameFi)
+        });
 
-        // PrizePool setup
-        prizePool.authorizeGame(address(coinFlip), true);
-        prizePool.authorizeGame(address(lottery), true);
+        _wireCore(core);
+        _fundPools(address(gameToken), address(prizePool), address(stakingPool), 200_000e18, 100_000e18);
+        _wirePhase3(phase3);
 
-        // GamePass setup
-        gamePass.setPublicMintEnabled(true);
-
-        // Fund PrizePool (20% of initial supply)
-        gameToken.approve(address(prizePool), 200_000e18);
-        prizePool.deposit(200_000e18);
-
-        // Fund StakingPool for rewards (10% of initial supply)
-        gameToken.approve(address(stakingPool), 100_000e18);
-        stakingPool.distributeRewards(100_000e18);
-
-        // Setup governance rights
-        govToken.grantRole(govToken.MINTER_ROLE(), address(dao));
-        advancedTokenomics.grantRole(advancedTokenomics.TOKENOMICS_ADMIN_ROLE(), address(dao));
-
-        // AI Analytics Operator Roles
-        aiAnalytics.grantRole(aiAnalytics.AI_OPERATOR_ROLE(), address(tournamentSystem));
-        aiAnalytics.grantRole(aiAnalytics.AI_OPERATOR_ROLE(), address(socialGameFi));
-
-        // Advanced Tokenomics roles
-        advancedTokenomics.grantRole(advancedTokenomics.FEE_MANAGER_ROLE(), address(tournamentSystem));
-
-        // Referral System Activity Recorders
-        referralSystem.grantRole(referralSystem.ACTIVITY_RECORDER_ROLE(), address(coinFlip));
-        referralSystem.grantRole(referralSystem.ACTIVITY_RECORDER_ROLE(), address(lottery));
-        referralSystem.grantRole(referralSystem.ACTIVITY_RECORDER_ROLE(), address(pvpBetting));
-        referralSystem.grantRole(referralSystem.ACTIVITY_RECORDER_ROLE(), address(stakingPool));
-        referralSystem.grantRole(referralSystem.ACTIVITY_RECORDER_ROLE(), address(nftMarketplace));
-
-        gamePass.grantRole(gamePass.UPGRADER_ROLE(), address(passUpgrade));
-        lottery.setReferrals(referralSystem);
         gameToken.approve(address(referralSystem), 100_000e18);
-        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(tournamentSystem));
-        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(socialGameFi));
-        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(advancedTokenomics));
-        monitoring.grantRole(monitoring.MONITOR_ROLE(), address(aiAnalytics));
         // Fund the two selectable test players and an independent lobby account.
         gameToken.transfer(0x70997970C51812dc3A010C7d01b50e0d17dc79C8, 50_000e18);
         gameToken.transfer(0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC, 50_000e18);
         gameToken.transfer(0x90F79bf6EB2c4f870365E785982E1f101E93b906, 50_000e18);
+
+        // Verify all wiring before enabling public minting last.
+        _verifyCoreWiring(core, deployer);
+        _verifyPhase3Wiring(phase3);
+        require(!gamePass.publicMintEnabled(), "Public mint enabled before wiring check");
+        gamePass.setPublicMintEnabled(true);
+        require(gamePass.publicMintEnabled(), "Public minting not enabled");
         vm.stopBroadcast();
 
         console.log("=== Deployment Finished. Writing addresses to JSON. ===");

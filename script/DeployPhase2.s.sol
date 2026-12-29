@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-import "forge-std/Script.sol";
 import "forge-std/console.sol";
-import "../src/GameToken.sol";
-import "../src/GamePass.sol";
-import "../src/PrizePool.sol";
-import "../src/CoinFlip.sol";
-import "../src/Lottery.sol";
-import "../src/PvPBetting.sol";
-import "../src/StakingPool.sol";
-import "../src/NFTMarketplace.sol";
-import "../src/PassUpgrade.sol";
+import "./DeploymentBase.s.sol";
 
 /**
  * @title DeployPhase2
- * @notice Complete deployment script for Phase 2 GameFi ecosystem
+ * @notice Complete deployment script for Phase 1 & Phase 2 GameFi ecosystem.
+ * @dev The broadcasting deployer acts as temporary admin during deployment, wiring, and pool
+ *      funding, then transfers remaining GAME tokens to `config.treasury`. Run `HandoffRoles`
+ *      afterward to transfer roles/ownership and remove deployer access.
  */
-contract DeployPhase2 is Script {
-    // Phase 1 contracts (already deployed)
+contract DeployPhase2 is DeploymentBase {
+    // Phase 1 contracts
     struct Phase1Contracts {
         address gameToken;
         address gamePass;
@@ -26,13 +20,15 @@ contract DeployPhase2 is Script {
         address coinFlip;
     }
 
-    // Phase 2 contracts (new)
+    // Phase 2 contracts
     struct Phase2Contracts {
         address lottery;
         address pvpBetting;
         address stakingPool;
         address nftMarketplace;
         address passUpgrade;
+        address referralSystem;
+        address monitoringSystem;
     }
 
     // Complete contract suite
@@ -41,9 +37,9 @@ contract DeployPhase2 is Script {
         Phase2Contracts phase2;
     }
 
-    // Deployment configuration
+    // Deployment configuration (unused contract-default overrides removed)
     struct DeployConfig {
-        // Phase 1 config (if deploying fresh)
+        // Phase 1 config
         string tokenName;
         string tokenSymbol;
         uint256 initialSupply;
@@ -54,59 +50,50 @@ contract DeployPhase2 is Script {
         uint16 prizePoolFeeBps;
         uint256 coinFlipMinBet;
         uint256 coinFlipMaxBet;
-        
-        // Phase 2 specific config
+
+        // Phase 2 config
         uint256 lotteryTicketPrice;
-        uint256 stakingMinAmount;
-        uint256 stakingBaseRate;
-        uint16 marketplaceFee;
-        uint16 royaltyFee;
-        uint16 pvpPlatformFee;
         uint256 minBetAmount;
         uint256 maxBetAmount;
-        
-        // VRF Configuration
+
+        // VRF configuration
         address vrfCoordinator;
         bytes32 keyHash;
         uint256 subscriptionId;
-        
-        // Addresses
+
+        // Addresses (deployer acts as temporary admin; admin is printed for handoff)
         address treasury;
         address admin;
     }
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        
+        address deployer = vm.addr(deployerPrivateKey);
+
         DeployConfig memory config = getDeployConfig();
-        
+        require(config.treasury != address(0), "Invalid treasury");
+        require(config.admin != address(0), "Invalid admin");
+
         console.log("Starting Phase 2 deployment on chain:", block.chainid);
-        console.log("Deployer:", vm.addr(deployerPrivateKey));
-        
+        console.log("Deployer (temporary admin):", deployer);
+        console.log("Treasury:", config.treasury);
+        console.log("Target admin (for handoff):", config.admin);
+
         vm.startBroadcast(deployerPrivateKey);
-        
-        // Check if Phase 1 contracts exist, deploy if not
-        AllContracts memory contracts = deployCompleteEcosystem(config);
-        
-        // Configure all contracts
-        configurePhase2Ecosystem(contracts, config);
-        
+
+        AllContracts memory contracts = deployCompleteEcosystem(config, deployer);
+        configurePhase2Ecosystem(contracts, config, deployer);
+
         vm.stopBroadcast();
-        
-        // Log deployment results
+
         logPhase2Deployment(contracts);
-        if (config.admin != vm.addr(deployerPrivateKey)) {
-            console.log("IMPORTANT: Admin must call acceptOwnership() on CoinFlip, Lottery, and PvPBetting to finalize VRF coordinator ownership transfer.");
-        }
-        
-        // Save deployment addresses
+        logManualSteps(contracts, config, deployer);
         savePhase2Addresses(contracts);
     }
 
     function getDeployConfig() internal view returns (DeployConfig memory config) {
         if (block.chainid == 80002) { // Polygon Amoy
             config = DeployConfig({
-                // Phase 1 config
                 tokenName: "Game Token",
                 tokenSymbol: "GAME",
                 initialSupply: 1_000_000e18,
@@ -117,29 +104,17 @@ contract DeployPhase2 is Script {
                 prizePoolFeeBps: 200, // 2%
                 coinFlipMinBet: 10e18,
                 coinFlipMaxBet: 1000e18,
-                
-                // Phase 2 config
                 lotteryTicketPrice: 50e18, // 50 GAME per ticket
-                stakingMinAmount: 100e18,  // 100 GAME minimum stake
-                stakingBaseRate: 1e15,     // ~3.15% APY base
-                marketplaceFee: 250,       // 2.5%
-                royaltyFee: 500,          // 5%
-                pvpPlatformFee: 250,      // 2.5%
                 minBetAmount: 10e18,
                 maxBetAmount: 1000e18,
-                
-                // VRF
                 vrfCoordinator: vm.envAddress("POLYGON_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("POLYGON_KEY_HASH"),
                 subscriptionId: vm.envUint("POLYGON_SUBSCRIPTION_ID"),
-                
-                // Addresses
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
                 admin: vm.envAddress("ADMIN_ADDRESS")
             });
         } else if (block.chainid == 421614) { // Arbitrum Sepolia
             config = DeployConfig({
-                // Phase 1 config
                 tokenName: "Game Token",
                 tokenSymbol: "GAME",
                 initialSupply: 1_000_000e18,
@@ -150,23 +125,12 @@ contract DeployPhase2 is Script {
                 prizePoolFeeBps: 200,
                 coinFlipMinBet: 10e18,
                 coinFlipMaxBet: 1000e18,
-                
-                // Phase 2 config
                 lotteryTicketPrice: 50e18,
-                stakingMinAmount: 100e18,
-                stakingBaseRate: 1e15,
-                marketplaceFee: 250,
-                royaltyFee: 500,
-                pvpPlatformFee: 250,
                 minBetAmount: 10e18,
                 maxBetAmount: 1000e18,
-                
-                // VRF
                 vrfCoordinator: vm.envAddress("ARBITRUM_VRF_COORDINATOR"),
                 keyHash: vm.envBytes32("ARBITRUM_KEY_HASH"),
                 subscriptionId: vm.envUint("ARBITRUM_SUBSCRIPTION_ID"),
-                
-                // Addresses
                 treasury: vm.envAddress("TREASURY_ADDRESS"),
                 admin: vm.envAddress("ADMIN_ADDRESS")
             });
@@ -175,62 +139,60 @@ contract DeployPhase2 is Script {
         }
     }
 
-    function deployCompleteEcosystem(DeployConfig memory config) 
-        internal 
-        returns (AllContracts memory contracts) 
+    function deployCompleteEcosystem(DeployConfig memory config, address deployer)
+        internal
+        returns (AllContracts memory contracts)
     {
+        require(deployer != address(0), "Invalid deployer");
+        require(config.treasury != address(0), "Invalid treasury");
+        require(config.admin != address(0), "Invalid admin");
+
         console.log("=== Deploying Complete GameFi Ecosystem ===");
-        
-        // Deploy Phase 1 contracts (or use existing ones)
-        contracts.phase1 = deployPhase1Contracts(config);
-        
-        // Deploy Phase 2 contracts
-        contracts.phase2 = deployPhase2Contracts(config, contracts.phase1);
+
+        contracts.phase1 = deployPhase1Contracts(config, deployer);
+        contracts.phase2 = deployPhase2Contracts(config, contracts.phase1, deployer);
     }
 
-    function deployPhase1Contracts(DeployConfig memory config) 
-        internal 
-        returns (Phase1Contracts memory phase1) 
+    function deployPhase1Contracts(DeployConfig memory config, address deployer)
+        internal
+        returns (Phase1Contracts memory phase1)
     {
         console.log("--- Deploying Phase 1 Contracts ---");
-        
-        // 1. Deploy GameToken
+
+        // Mint initial supply to deployer temporarily so it can fund pools, then send the rest to treasury.
         console.log("Deploying GameToken...");
         GameToken gameToken = new GameToken(
             config.tokenName,
             config.tokenSymbol,
             config.initialSupply,
             config.maxSupply,
-            config.treasury,
-            config.admin
+            deployer,
+            deployer
         );
         phase1.gameToken = address(gameToken);
         console.log("GameToken deployed at:", phase1.gameToken);
-        
-        // 2. Deploy GamePass
+
         console.log("Deploying GamePass...");
         GamePass gamePass = new GamePass(
             config.passName,
             config.passSymbol,
             config.baseURI,
             config.treasury,
-            config.admin
+            deployer
         );
         phase1.gamePass = address(gamePass);
         console.log("GamePass deployed at:", phase1.gamePass);
-        
-        // 3. Deploy PrizePool
+
         console.log("Deploying PrizePool...");
         PrizePool prizePool = new PrizePool(
             phase1.gameToken,
             config.treasury,
             config.prizePoolFeeBps,
-            config.admin
+            deployer
         );
         phase1.prizePool = address(prizePool);
         console.log("PrizePool deployed at:", phase1.prizePool);
-        
-        // 4. Deploy CoinFlip
+
         console.log("Deploying CoinFlip...");
         CoinFlip coinFlip = new CoinFlip(
             config.vrfCoordinator,
@@ -241,19 +203,18 @@ contract DeployPhase2 is Script {
             phase1.gamePass,
             config.coinFlipMinBet,
             config.coinFlipMaxBet,
-            config.admin
+            deployer
         );
         phase1.coinFlip = address(coinFlip);
         console.log("CoinFlip deployed at:", phase1.coinFlip);
     }
 
-    function deployPhase2Contracts(DeployConfig memory config, Phase1Contracts memory phase1) 
-        internal 
-        returns (Phase2Contracts memory phase2) 
+    function deployPhase2Contracts(DeployConfig memory config, Phase1Contracts memory phase1, address deployer)
+        internal
+        returns (Phase2Contracts memory phase2)
     {
         console.log("--- Deploying Phase 2 Contracts ---");
-        
-        // 1. Deploy Lottery
+
         console.log("Deploying Lottery...");
         Lottery lottery = new Lottery(
             config.vrfCoordinator,
@@ -264,12 +225,11 @@ contract DeployPhase2 is Script {
             phase1.gamePass,
             config.treasury,
             config.lotteryTicketPrice,
-            config.admin
+            deployer
         );
         phase2.lottery = address(lottery);
         console.log("Lottery deployed at:", phase2.lottery);
-        
-        // 2. Deploy PvP Betting
+
         console.log("Deploying PvPBetting...");
         PvPBetting pvpBetting = new PvPBetting(
             config.vrfCoordinator,
@@ -280,80 +240,120 @@ contract DeployPhase2 is Script {
             config.treasury,
             config.minBetAmount,
             config.maxBetAmount,
-            config.admin
+            deployer
         );
         phase2.pvpBetting = address(pvpBetting);
         console.log("PvPBetting deployed at:", phase2.pvpBetting);
-        
-        // 3. Deploy Staking Pool
+
         console.log("Deploying StakingPool...");
         StakingPool stakingPool = new StakingPool(
             phase1.gameToken,
             phase1.gamePass,
             config.treasury,
-            config.admin
+            deployer
         );
         phase2.stakingPool = address(stakingPool);
         console.log("StakingPool deployed at:", phase2.stakingPool);
-        
-        // 4. Deploy NFT Marketplace
+
         console.log("Deploying NFTMarketplace...");
         NFTMarketplace nftMarketplace = new NFTMarketplace(
             phase1.gameToken,
             phase1.gamePass,
             config.treasury,
-            config.admin
+            deployer
         );
         phase2.nftMarketplace = address(nftMarketplace);
         console.log("NFTMarketplace deployed at:", phase2.nftMarketplace);
-        
-        // 5. Deploy Pass Upgrade
+
         console.log("Deploying PassUpgrade...");
         PassUpgrade passUpgrade = new PassUpgrade(
             phase1.gameToken,
             phase1.gamePass,
             phase2.stakingPool,
             config.treasury,
-            config.admin
+            deployer
         );
         phase2.passUpgrade = address(passUpgrade);
         console.log("PassUpgrade deployed at:", phase2.passUpgrade);
+
+        console.log("Deploying ReferralSystem...");
+        ReferralSystem referralSystem = new ReferralSystem(
+            phase1.gameToken,
+            phase1.gamePass,
+            config.treasury,
+            deployer
+        );
+        phase2.referralSystem = address(referralSystem);
+        console.log("ReferralSystem deployed at:", phase2.referralSystem);
+
+        console.log("Deploying MonitoringSystem...");
+        MonitoringSystem monitoringSystem = new MonitoringSystem(deployer);
+        phase2.monitoringSystem = address(monitoringSystem);
+        console.log("MonitoringSystem deployed at:", phase2.monitoringSystem);
     }
 
-    function configurePhase2Ecosystem(AllContracts memory contracts, DeployConfig memory config) internal {
+    function configurePhase2Ecosystem(AllContracts memory contracts, DeployConfig memory config, address deployer)
+        internal
+    {
+        require(deployer != address(0), "Invalid deployer");
+        require(config.treasury != address(0), "Invalid treasury");
+        require(config.admin != address(0), "Invalid admin");
+
         console.log("=== Configuring Phase 2 Ecosystem ===");
-        
-        PrizePool prizePool = PrizePool(contracts.phase1.prizePool);
-        GamePass gamePass = GamePass(contracts.phase1.gamePass);
+
+        CoreWiring memory core = CoreWiring({
+            gameToken: contracts.phase1.gameToken,
+            gamePass: contracts.phase1.gamePass,
+            prizePool: contracts.phase1.prizePool,
+            coinFlip: contracts.phase1.coinFlip,
+            lottery: contracts.phase2.lottery,
+            pvpBetting: contracts.phase2.pvpBetting,
+            stakingPool: contracts.phase2.stakingPool,
+            nftMarketplace: contracts.phase2.nftMarketplace,
+            passUpgrade: contracts.phase2.passUpgrade,
+            referralSystem: contracts.phase2.referralSystem,
+            monitoringSystem: contracts.phase2.monitoringSystem
+        });
+
+        _wireCore(core);
+
+        uint256 initialPoolFunding = config.initialSupply / 5; // 20%
+        uint256 stakingRewards = config.initialSupply / 10; // 10%
+        console.log("Funding PrizePool with:", initialPoolFunding);
+        console.log("Funding StakingPool with rewards:", stakingRewards);
+        _fundPools(
+            contracts.phase1.gameToken,
+            contracts.phase1.prizePool,
+            contracts.phase2.stakingPool,
+            initialPoolFunding,
+            stakingRewards
+        );
+
+        // Allow treasury to distribute ongoing staking rewards when separate from deployer
+        StakingPool stakingPool = StakingPool(contracts.phase2.stakingPool);
+        bytes32 rewardDistributorRole = stakingPool.REWARD_DISTRIBUTOR_ROLE();
+        if (config.treasury != deployer && !stakingPool.hasRole(rewardDistributorRole, config.treasury)) {
+            stakingPool.grantRole(rewardDistributorRole, config.treasury);
+        }
+
+        // Send all remaining GAME tokens from temporary admin deployer to treasury
         GameToken gameToken = GameToken(contracts.phase1.gameToken);
-        
-        // Authorize all games in PrizePool
-        console.log("Authorizing games in PrizePool...");
-        prizePool.authorizeGame(contracts.phase1.coinFlip, true);
-        prizePool.authorizeGame(contracts.phase2.lottery, true);
-        
-        // Enable public minting for GamePass
+        uint256 remainingTokens = gameToken.balanceOf(deployer);
+        if (config.treasury != deployer && remainingTokens > 0) {
+            console.log("Transferring remaining GAME to treasury:", remainingTokens);
+            require(gameToken.transfer(config.treasury, remainingTokens), "Treasury token transfer failed");
+            require(gameToken.balanceOf(deployer) == 0, "Deployer retains GAME tokens");
+        }
+
+        // Verify all wiring before enabling public minting last
+        GamePass gamePass = GamePass(contracts.phase1.gamePass);
+        require(!gamePass.publicMintEnabled(), "Public mint enabled before wiring check");
+        _verifyCoreWiring(core, config.treasury);
+
         console.log("Enabling public minting for GamePass...");
         gamePass.setPublicMintEnabled(true);
-        
-        // Fund PrizePool with initial liquidity
-        uint256 initialPoolFunding = config.initialSupply / 5; // 20%
-        console.log("Funding PrizePool with:", initialPoolFunding);
-        gameToken.approve(contracts.phase1.prizePool, initialPoolFunding);
-        prizePool.deposit(initialPoolFunding);
-        
-        // Fund StakingPool for rewards
-        uint256 stakingRewards = config.initialSupply / 10; // 10%
-        console.log("Funding StakingPool with rewards:", stakingRewards);
-        gameToken.approve(contracts.phase2.stakingPool, stakingRewards);
-        StakingPool(contracts.phase2.stakingPool).distributeRewards(stakingRewards);
-        
-        // Grant reward distributor role to treasury for ongoing rewards
-        StakingPool(contracts.phase2.stakingPool).grantRole(
-            StakingPool(contracts.phase2.stakingPool).REWARD_DISTRIBUTOR_ROLE(),
-            config.treasury
-        );
-        
+        require(gamePass.publicMintEnabled(), "Public minting not enabled");
+
         console.log("Phase 2 configuration completed!");
     }
 
@@ -371,7 +371,35 @@ contract DeployPhase2 is Script {
         console.log("  StakingPool:", contracts.phase2.stakingPool);
         console.log("  NFTMarketplace:", contracts.phase2.nftMarketplace);
         console.log("  PassUpgrade:", contracts.phase2.passUpgrade);
+        console.log("  ReferralSystem:", contracts.phase2.referralSystem);
+        console.log("  MonitoringSystem:", contracts.phase2.monitoringSystem);
         console.log("=====================================");
+    }
+
+    function logManualSteps(AllContracts memory contracts, DeployConfig memory config, address deployer)
+        internal
+        pure
+    {
+        console.log("=== MANUAL STEPS REQUIRED ===");
+        console.log("1. Add VRF v2.5 consumers to subscription:", config.subscriptionId);
+        console.log("   - CoinFlip:", contracts.phase1.coinFlip);
+        console.log("   - Lottery:", contracts.phase2.lottery);
+        console.log("   - PvPBetting:", contracts.phase2.pvpBetting);
+        console.log("2. Fund VRF v2.5 subscription with LINK:", config.subscriptionId);
+        console.log("3. Run script/HandoffRoles.s.sol:HandoffRoles to remove deployer's temporary admin access:", deployer);
+        if (config.admin != deployer) {
+            console.log("   Target ADMIN_ADDRESS for handoff:", config.admin);
+        }
+        console.log("4. Accept VRF ConfirmedOwner ownership (after HandoffRoles calls transferOwnership) on:");
+        console.log("   - CoinFlip:", contracts.phase1.coinFlip);
+        console.log("   - Lottery:", contracts.phase2.lottery);
+        console.log("   - PvPBetting:", contracts.phase2.pvpBetting);
+        console.log("5. Approve ReferralSystem from treasury (referral rewards come from treasury allowance):");
+        console.log("   - Treasury:", config.treasury);
+        console.log("   - Token (GameToken):", contracts.phase1.gameToken);
+        console.log("   - Spender (ReferralSystem):", contracts.phase2.referralSystem);
+        console.log("   - Call: GameToken.approve(ReferralSystem, <budget>)");
+        console.log("=============================");
     }
 
     function savePhase2Addresses(AllContracts memory contracts) internal {
@@ -393,13 +421,16 @@ contract DeployPhase2 is Script {
             '      "PvPBetting": "', vm.toString(contracts.phase2.pvpBetting), '",\n',
             '      "StakingPool": "', vm.toString(contracts.phase2.stakingPool), '",\n',
             '      "NFTMarketplace": "', vm.toString(contracts.phase2.nftMarketplace), '",\n',
-            '      "PassUpgrade": "', vm.toString(contracts.phase2.passUpgrade), '"\n',
+            '      "PassUpgrade": "', vm.toString(contracts.phase2.passUpgrade), '",\n',
+            '      "ReferralSystem": "', vm.toString(contracts.phase2.referralSystem), '",\n',
+            '      "MonitoringSystem": "', vm.toString(contracts.phase2.monitoringSystem), '"\n',
             '    }\n',
             '  },\n',
             '  "deployedAt": ', vm.toString(block.timestamp), '\n',
             '}'
         );
-        
+
+        vm.createDir("deployments", true);
         string memory filename = string.concat("deployments/", chainName, "-phase2.json");
         vm.writeFile(filename, json);
         console.log("Phase 2 deployment addresses saved to:", filename);
@@ -411,34 +442,3 @@ contract DeployPhase2 is Script {
         return "unknown";
     }
 }
-
-/**
- * @title LocalPhase2Deploy
- * @notice Local deployment for Phase 2 testing
- */
-contract LocalPhase2Deploy is Script {
-    function run() external {
-        uint256 deployerPrivateKey = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
-        address deployer = vm.addr(deployerPrivateKey);
-        
-        console.log("Deploying Phase 2 locally with deployer:", deployer);
-        
-        vm.startBroadcast(deployerPrivateKey);
-        
-        // Use VRF v2.5 mock created in Step 1 (script/DeployLocalVRF.s.sol) so subId matches on-chain state
-        address vrfCoordinatorAddress = vm.envAddress("LOCAL_VRF_COORDINATOR");
-        uint256 subscriptionId = vm.envUint("LOCAL_VRF_SUBSCRIPTION_ID");
-        VRFCoordinatorV2_5Mock vrfMock = VRFCoordinatorV2_5Mock(vrfCoordinatorAddress);
-        vrfMock.fundSubscription(subscriptionId, 10 ether);
-        
-        // Deploy all contracts using the Phase 2 script logic
-        // (Implementation would mirror the main deployment but with local config)
-        
-        vm.stopBroadcast();
-        
-        console.log("=== Local Phase 2 Deployment Complete ===");
-    }
-}
-
-// Helper import for VRF Mock
-import "@chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol";
